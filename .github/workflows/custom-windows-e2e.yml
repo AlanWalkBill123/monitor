@@ -39,7 +39,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # With windows-agent.pin present, the pinned release is what ships, and
+      # what is tested (downloaded and hash-checked by the script).
+      - name: The pinned Windows agent release
+        if: hashFiles('windows-agent.pin') != ''
+        run: ./scripts/windows-agent.sh && cat target/windows-agent/pin | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The agent's Windows CI build
+        if: hashFiles('windows-agent.pin') == ''
         env:
           GH_TOKEN: ${{ github.token }}
           AGENT_BRANCH: ${{ inputs.agent_branch || 'custom' }}
