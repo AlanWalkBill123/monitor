@@ -40,6 +40,33 @@ No `latest` image tag is published.
   `.commit.verification.verified`, and run custom-ci and custom-build again.
 - Upstream's own workflows are left as upstream wrote them.
 
+## Windows agent and the hub: release order
+
+The hub bundles exactly one Windows agent, named by `windows-agent.pin`
+(`<version> <agent release tag> <sha256>`). A hub release therefore follows
+an agent release.
+
+1. **Agent.** In AlanWalkBill123/agent, run custom-release
+   (`custom-v1.3.0.N`). It reruns the agent's full CI, including the
+   Windows service test, waits for approval, attests the executable's build
+   provenance and publishes it.
+2. **Pin.** On a branch of this repository, write the release into
+   `windows-agent.pin`, for example:
+   ```
+   1.3.0.1 custom-v1.3.0.1 <sha256 from the agent release's sha256sums.txt>
+   ```
+   Then push. custom-build downloads the asset and refuses it unless its hash
+   matches the pin and its provenance attestation names the agent's
+   custom-release workflow. custom-windows-e2e can be dispatched against the
+   result.
+3. **Hub.** Merge into `custom`, then run this repository's custom-release.
+   Its guard refuses to run without a pin, so a release never carries a CI
+   test build. Those are labelled 测试构建 in the panel and come only from
+   `scripts/windows-agent.sh --artifact`.
+
+The hub never fetches an agent at runtime. A new agent release needs a pin
+bump and a hub release.
+
 ## Publishing a release (owner)
 
 1. `custom` is green in `custom-ci` and `custom-build`. The amd64 and arm64

@@ -132,6 +132,21 @@ settings.
   pre-upgrade backup until the new version has run well for some time.
 - Never run two hubs, of any image, on the same volume at the same time.
 
+## Upgrading the enhanced hub later
+
+- Always move to the next **enhanced** image (`v<upstream>-custom.<n>`). The
+  update page's hub card compares against upstream releases. An official
+  image named there would drop the enhanced features and bring back automatic
+  expiry extension.
+- `v1.6.0-custom.1` → `v1.6.0-custom.2` is a drop-in image change, with the
+  same schema and settings. It adds the bundled Windows agent, `/install.ps1`,
+  and the Windows install, update and uninstall commands in the panel.
+- **Rolling back from custom.2 to custom.1 or to official v1.6.0:**
+  - Windows agents keep reporting, because the protocol is unchanged.
+  - Those hubs lack `/install.ps1` and the Windows update card.
+  - Their update page lists Windows nodes among the Linux agents. Do not run
+    the Linux command on them.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

@@ -67,6 +67,9 @@ jobs:
           TAG="custom-v$V.$RELEASE"
           [ "$CONFIRM" = "$TAG" ] || { echo "::error::confirmation '$CONFIRM' does not match $TAG"; exit 1; }
           [ -s "custom/notes/$TAG.md" ] || { echo "::error::custom/notes/$TAG.md (the release notes) is missing"; exit 1; }
+          # A release bundles a published, attested Windows agent (checked in
+          # custom-build), never a CI test artifact.
+          [ -s windows-agent.pin ] || { echo "::error::windows-agent.pin is missing: release the agent first and pin it"; exit 1; }
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
             echo "::error::$TAG already exists; releases are never replaced"; exit 1
           fi

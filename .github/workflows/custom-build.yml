@@ -40,6 +40,16 @@ jobs:
       # (nothing without a pin). On the runner, as theme.sh, because the cross
       # container need not carry curl.
       - run: ./scripts/windows-agent.sh
+      # The pinned executable must also carry the agent release workflow's
+      # build-provenance attestation: built by AlanWalkBill123/agent's
+      # custom-release from a tested commit, not merely uploaded there.
+      - name: Windows agent provenance
+        if: hashFiles('windows-agent.pin') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify target/windows-agent/monitor-agent.exe --repo AlanWalkBill123/agent \
+            --signer-workflow AlanWalkBill123/agent/.github/workflows/custom-release.yml
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

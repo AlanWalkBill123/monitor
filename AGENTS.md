@@ -28,8 +28,12 @@ Only these features exist on top of upstream:
 3. **Auto-renew switch.** The setting is `auto_renew` (`on`/`off`, empty means
    on, matching upstream). It controls whether online nodes have their expiry
    date rolled forward automatically.
-4. **Native Windows agent support.** This is a later phase: `/install.ps1` and a
-   pinned, SHA-256-verified Windows agent bundled in the hub.
+4. **Windows agent support.** `/install.ps1` and `/agent/windows/x86_64` serve
+   the agent named in `windows-agent.pin` (`src/windows_install.rs`,
+   `scripts/windows-agent.sh`, `custom/build_windows_agent.rs`). The panel
+   offers Windows install, update and uninstall commands (`lib/windows.ts`,
+   `pages/Windows.tsx`). Windows nodes are told apart by `os` starting with
+   "Windows".
 
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
