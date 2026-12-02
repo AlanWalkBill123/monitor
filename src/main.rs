@@ -1430,7 +1430,7 @@ mod tests {
         assert_eq!(spa("/admin/nodes").await.status(), StatusCode::OK);
         // The panel's entry is a redirect to its first page, keeping the query.
         let entry = spa("/admin?from=x").await;
-        assert_eq!(entry.headers()[axum::http::header::LOCATION], "/admin/nodes?from=x");
+        assert_eq!(entry.headers()[axum::http::header::LOCATION], "/admin/overview?from=x");
         assert_eq!(spa("/").await.status(), StatusCode::OK);
         // A path merely beginning with "api" is not an API path.
         assert_eq!(spa("/apiary").await.status(), StatusCode::OK);

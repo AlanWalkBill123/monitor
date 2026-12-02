@@ -290,7 +290,7 @@ pub async fn github_callback(
     };
     app.github_callbacks.succeeded();
     crate::notify::signed_in(&app, &format!("GitHub {user}"), client_ip(&app, &headers, peer.ip()));
-    with_cookies(Redirect::to("/admin/nodes"), [clear_state(&app, &headers), session])
+    with_cookies(Redirect::to("/admin/overview"), [clear_state(&app, &headers), session])
 }
 
 /// Redirects the browser back to the sign-in page with the reason, rather than
@@ -314,7 +314,7 @@ fn unverified(app: &App, headers: &HeaderMap, e: anyhow::Error) -> Response {
 fn back_to_sign_in(app: &App, headers: &HeaderMap, e: &anyhow::Error) -> Response {
     let reason = e.downcast_ref::<Shown>().map_or(crate::api::INTERNAL, |shown| shown.0.as_str());
     let cookie = failure_cookie(reason, app.secure_cookies(headers));
-    with_cookies(Redirect::to("/admin/nodes"), [clear_state(app, headers), cookie])
+    with_cookies(Redirect::to("/admin/overview"), [clear_state(app, headers), cookie])
 }
 
 /// Carries a failed sign-in's reason to the sign-in page, which reads it once
@@ -758,7 +758,7 @@ mod tests {
             let query =
                 Callback { code: Some("code".into()), state: state.map(Into::into), ..Default::default() };
             let res = github_callback(State(app.clone()), peer(), headers, Query(query)).await;
-            assert_eq!(res.headers()[header::LOCATION], "/admin/nodes", "{state:?} {cookie:?}");
+            assert_eq!(res.headers()[header::LOCATION], "/admin/overview", "{state:?} {cookie:?}");
             let set: Vec<_> =
                 res.headers().get_all(header::SET_COOKIE).iter().map(|c| c.to_str().unwrap()).collect();
             assert!(!set.iter().any(|c| c.starts_with(&format!("{COOKIE}="))));
@@ -801,7 +801,7 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert(header::COOKIE, format!("{STATE_COOKIE}=abc").parse().unwrap());
             let res = github_callback(State(app.clone()), peer(), headers, Query(query)).await;
-            assert_eq!(res.headers()[header::LOCATION], "/admin/nodes", "{reason}");
+            assert_eq!(res.headers()[header::LOCATION], "/admin/overview", "{reason}");
             let set: Vec<_> =
                 res.headers().get_all(header::SET_COOKIE).iter().map(|c| c.to_str().unwrap()).collect();
             assert!(!set.iter().any(|c| c.starts_with(&format!("{COOKIE}="))), "{reason}");

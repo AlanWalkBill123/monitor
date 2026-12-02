@@ -120,7 +120,7 @@ fn respond(
     // filed the moment a navigation starts. Renamed first, the entry kept the
     // icon it last had and flashed it on every visit.
     if path == "admin" || path == "admin/" {
-        let first = "/admin/nodes";
+        let first = "/admin/overview";
         return Redirect::to(&query.map_or(first.to_owned(), |q| format!("{first}?{q}"))).into_response();
     }
     if let Some(path) = path.strip_prefix("admin/") {

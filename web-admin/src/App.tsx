@@ -15,7 +15,7 @@ type Me = { authed: boolean; github: boolean; site_name: string; public_page: bo
 // applies the same alias where no such redirect ran, and drops a trailing slash
 // from a section.
 function normalise(p: string) {
-  return p === "/admin" || p === "/admin/" ? "/admin/nodes" : p.replace(/\/$/, "") || "/admin/nodes"
+  return p === "/admin" || p === "/admin/" ? "/admin/overview" : p.replace(/\/$/, "") || "/admin/overview"
 }
 
 function usePath() {
@@ -137,7 +137,7 @@ export default function App() {
   if (!me.authed) {
     return (
       <>
-        <Login github={me.github} onDone={() => { loadMe(); refresh(); go("/admin/nodes") }} />
+        <Login github={me.github} onDone={() => { loadMe(); refresh(); go("/admin/overview") }} />
         <Toaster position="top-center" theme={dark ? "dark" : "light"} />
       </>
     )
