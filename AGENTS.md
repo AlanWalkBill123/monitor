@@ -1,0 +1,91 @@
+# Monitor Hub — enhanced fork: rules for AI agents and contributors
+
+This repository is a **lightweight fork** of the upstream Monitor Hub
+(`monitor-probe/monitor`). It tracks upstream closely. Every change must keep
+future upstream merges cheap.
+
+## Branches
+
+| Branch | Purpose | Rules |
+|---|---|---|
+| `main` | Clean mirror of `upstream/main` | Fast-forward from upstream only. **Never commit fork changes here.** |
+| `custom` | Enhanced version (default branch) | Receives reviewed merges only. Never force-push. |
+| `feat/*`, `fix/*`, `sync/*` | Temporary work and upstream-integration branches | Merge into `custom` after tests pass. |
+
+Upstream sync is a **merge** of an upstream tag into a `sync/<tag>` branch, which
+is tested and then merged into `custom`. Do not rebase `custom` and do not
+overwrite it automatically.
+
+## Scope of the fork
+
+Only these features exist on top of upstream:
+
+1. **Expired filter (`已过期`).** It sits beside the upstream `即将到期` filter,
+   and the two filters do not overlap.
+2. **Admin dashboard (`总览`, `/admin/overview`).** It is the default admin page
+   and shows counts, abnormal nodes, renewal reminders, and a quick `已续费`
+   action.
+3. **Auto-renew switch.** The setting is `auto_renew` (`on`/`off`, empty means
+   on, matching upstream). It controls whether online nodes have their expiry
+   date rolled forward automatically.
+4. **Native Windows agent support.** This is a later phase: `/install.ps1` and a
+   pinned, SHA-256-verified Windows agent bundled in the hub.
+
+Do not add unrelated features, refactors, dependency upgrades, or architecture
+changes.
+
+## Hard rules
+
+- Keep fork code in **new files** where practical, for example
+  `web-admin/src/pages/Dashboard.tsx` and `web-admin/src/lib/renewal.ts`. Edits
+  to upstream files should be small and easy to re-apply after a conflict.
+- Reuse upstream logic. Do not re-implement billing maths. `addMonths` and
+  `cycleMonths` in `lib/format.ts` are the renewal calculation, and
+  `PUT /api/nodes/{id}` is the write path.
+- Do not change the database schema or `SCHEMA_VERSION`. Fork settings live in
+  the existing key/value `setting` table.
+- The admin UI is Chinese-only, like upstream. There is no i18n framework, so do
+  not add one.
+- Keep the visual style: shadcn components and the existing colour tokens
+  (`text-near`, `text-over`, `text-destructive`).
+- Do not change the public status page or theme API without explicit owner
+  approval.
+- Do not modify the official Linux agent distribution or its Ed25519 signature
+  check (`AGENT_SIGNING_KEY`, `relayable`, `/agent/{arch}`, `install.sh`).
+- Do not weaken admin authorization, TLS verification, or signature or checksum
+  verification.
+- Do not add remote shell or remote command execution features.
+- Never commit secrets, tokens, production URLs, IP addresses, or private
+  configuration.
+- Never log or embed node tokens in URLs.
+
+## GitHub Actions and releases
+
+- The inherited upstream `release.yml` is **disabled** in this fork. Do not
+  re-enable it.
+- Fork workflows use their own filenames (`custom-*.yml`) and their own tag
+  namespace (`custom-v*`). Never push upstream-style `v*` tags.
+- Publishing a release, pushing a container image, or pushing a release tag
+  requires explicit owner approval each time.
+- No production deployments from CI. Production credentials never go into
+  GitHub Actions.
+- Do not push to the upstream repositories. Do not force-push.
+
+## Versioning
+
+| Thing | Format | Example |
+|---|---|---|
+| `Cargo.toml` version | Unchanged upstream SemVer | `1.6.0` |
+| Git release tag | `custom-v<upstream>.<n>` | `custom-v1.6.0.1` |
+| Docker image tag | `v<upstream>-custom.<n>` | `v1.6.0-custom.1` |
+
+## Local checks (same as CI)
+
+```sh
+./scripts/theme.sh
+(cd web-admin && npm ci && npm run lint && npm test && npm run build)
+cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Upstream source comments are detailed and explain *why*. Follow the same style
+in fork code.
