@@ -1,7 +1,8 @@
-import { ArrowUpCircle, Bell, Database, Palette, Radio, Server, Settings, Shield } from "lucide-react"
+import { ArrowUpCircle, Bell, Database, LayoutDashboard, Palette, Radio, Server, Settings, Shield } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, type Node, outdatedAgents } from "@/lib/api"
+import { Dashboard } from "@/pages/Dashboard"
 import { Data } from "@/pages/Data"
 import { Nodes } from "@/pages/Nodes"
 import { Notify } from "@/pages/Notify"
@@ -14,6 +15,8 @@ import { Update, useVersions } from "@/pages/Update"
 // Each area is its own route rather than a tab, so a page can be linked to and a
 // reload returns to the same section.
 const ADMIN_SECTIONS = [
+  // Enhanced fork: the overview, and the page /admin opens on.
+  { path: "/admin/overview", label: "总览", icon: LayoutDashboard },
   { path: "/admin/nodes", label: "节点", icon: Server },
   { path: "/admin/ping", label: "延迟", icon: Radio },
   { path: "/admin/notify", label: "通知", icon: Bell },
@@ -86,7 +89,9 @@ export function Admin({
       </nav>
 
       <div className="min-w-0 flex-1">
-        {path === "/admin/ping" ? (
+        {path === "/admin/overview" ? (
+          <Dashboard nodes={nodes} refresh={refresh} />
+        ) : path === "/admin/ping" ? (
           <Ping nodes={nodes} />
         ) : path === "/admin/notify" ? (
           <Notify nodes={nodes} refresh={refresh} />
