@@ -43,6 +43,13 @@ if [ "${1:-}" = --artifact ]; then
   exit 0
 fi
 
+# A test build placed on purpose for a compatibility test of an unreleased
+# agent (custom-windows-e2e with agent_branch). Release builds never set this.
+if [ "${WINDOWS_AGENT_TEST_BUILD:-0}" = 1 ] && [ -f "$DEST/pin" ] && [ "$(cut -d' ' -f3 "$DEST/pin")" = test ]; then
+  echo "keeping the test build of the Windows agent in $DEST (WINDOWS_AGENT_TEST_BUILD=1)"
+  exit 0
+fi
+
 if [ ! -f windows-agent.pin ]; then
   # No pin, no bundle. A test artifact placed on purpose is kept; a release
   # one left over from an earlier pin is not.

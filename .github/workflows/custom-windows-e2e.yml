@@ -16,8 +16,8 @@ on:
   workflow_dispatch:
     inputs:
       agent_branch:
-        description: "Agent branch whose latest successful custom-ci Windows build is tested"
-        default: custom
+        description: "Agent branch whose head's custom-ci Windows build is tested (empty: the pinned release, or the agent's custom without a pin)"
+        default: ""
 
 permissions:
   contents: read
@@ -42,10 +42,10 @@ jobs:
       # With windows-agent.pin present, the pinned release is what ships, and
       # what is tested (downloaded and hash-checked by the script).
       - name: The pinned Windows agent release
-        if: hashFiles('windows-agent.pin') != ''
+        if: hashFiles('windows-agent.pin') != '' && inputs.agent_branch == ''
         run: ./scripts/windows-agent.sh && cat target/windows-agent/pin | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The agent's Windows CI build
-        if: hashFiles('windows-agent.pin') == ''
+        if: hashFiles('windows-agent.pin') == '' || inputs.agent_branch != ''
         env:
           GH_TOKEN: ${{ github.token }}
           AGENT_BRANCH: ${{ inputs.agent_branch || 'custom' }}
@@ -62,6 +62,8 @@ jobs:
           echo "agent $version from run $id (AlanWalkBill123/agent@$head), sha256 $(cut -d' ' -f1 agent/sha256sums.txt)" |
             tee -a "$GITHUB_STEP_SUMMARY"
           ./scripts/windows-agent.sh --artifact agent/monitor-agent-x86_64-pc-windows-msvc.exe "$version"
+          # Kept through build.rs even where windows-agent.pin names a release.
+          echo "WINDOWS_AGENT_TEST_BUILD=1" >> "$GITHUB_ENV"
 
       - run: ./scripts/theme.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
