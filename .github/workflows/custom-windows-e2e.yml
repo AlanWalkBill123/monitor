@@ -53,7 +53,9 @@ jobs:
         # listing can lag behind, and a stale build would pass for the new one.
         run: |
           head=$(gh api "repos/AlanWalkBill123/agent/commits/$AGENT_BRANCH" -q .sha)
-          id=$(gh run list -R AlanWalkBill123/agent -w custom-ci.yml --commit "$head" --status success -L 1 --json databaseId -q '.[0].databaseId // empty')
+          # Newest runs unfiltered, matched here: filtered listings lag.
+          id=$(gh api "repos/AlanWalkBill123/agent/actions/workflows/custom-ci.yml/runs?per_page=50" \
+                 -q "[.workflow_runs[] | select(.head_sha == \"$head\" and .conclusion == \"success\")] | .[0].id // empty")
           [ -n "$id" ] || { echo "::error::no successful custom-ci run for the agent's $AGENT_BRANCH head $head"; exit 1; }
           [ "$(gh run view "$id" -R AlanWalkBill123/agent --json headSha -q .headSha)" = "$head" ] || { echo "::error::run $id is not for $head"; exit 1; }
           gh run download "$id" -R AlanWalkBill123/agent -n monitor-agent-windows -D agent
