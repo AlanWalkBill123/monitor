@@ -60,21 +60,28 @@ test (actions: write) ── dispatches existing CI on the branch, waits for run
    │ hub: custom-ci, custom-build (amd64+arm64 containers), custom-windows-e2e (pinned agent)
    │ agent: custom-ci (Linux + official hub e2e; Windows tests, service, traffic, virt)
    ▼
-report (issues, pull requests) ── summary + one issue per release ("Upstream sync: <repo> <tag>"),
-                                   later attempts as comments; PR to custom if Actions may open PRs
+report (statuses, issues, PRs) ── summary; commit status upstream-sync/<tag> on the custom head
+                                   (green = ready, red = needs you); the run fails when it needs you
+                                   (GitHub emails failed runs); an issue and a PR only where the
+                                   repository allows them
 ```
 
 It never merges into `custom`, tags, releases, publishes or deploys.
 Releasing stays with `custom-release` and your approval.
 
 Repeats are suppressed:
-- Runs are serialised by a concurrency group.
+- Runs are serialised by a concurrency group. A newer queued request replaces
+  an older queued one.
 - A sync branch for the same release and custom head means "in progress".
-- An attempt that stopped without a branch is recorded in its issue (`sync-attempt: <custom sha>`) and not repeated until `custom` changes.
+- Any attempt leaves the commit status `upstream-sync/<tag>` on the custom
+  head it started from, and is not repeated until `custom` changes.
 
 ## Handling an upstream release
 
-1. **Read the issue** (label `upstream-sync`), or the run summary.
+1. **Find out what happened.** You'll get a GitHub email for a failed
+   `custom-upstream-sync` run. Read the run summary, or the commit status
+   `upstream-sync/<tag>` on the latest `custom` commit. If Issues are
+   enabled, there's also an issue labelled `upstream-sync`.
 2. **Ready (all tests passed):** review the diff (`compare/custom...sync/<tag>-<sha>`), then merge:
    ```sh
    git fetch origin && git switch custom && git pull --ff-only
@@ -92,7 +99,7 @@ Repeats are suppressed:
    git switch -c fix/sync-v1.7.0 origin/sync/v1.7.0-abc1234
    # fix, commit, push, open a PR into custom; CI runs on push
    ```
-5. **Close the issue** once merged.
+5. **Close the issue** once merged, if there is one.
 
 ### Resolving a synchronization conflict
 
@@ -231,6 +238,11 @@ Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
   - It cannot push `.github/workflows` changes.
   - It cannot act on the other repository.
   - It can open pull requests only if the repository allows it (below).
+- **Issues** are off in both forks: GitHub disables them for forks. The sync
+  works without them, using the commit status, the run summary and
+  failed-run emails. Turning them on (Settings → General → Features →
+  Issues) adds one tracking issue per upstream release, but also opens a
+  public issue tracker for anyone on your forks.
 - **Pull requests by Actions:** off in both repositories ("Allow GitHub Actions
   to create and approve pull requests"), so the sync reports through issues
   with a compare link. Turning it on lets the sync open the PR itself. It also

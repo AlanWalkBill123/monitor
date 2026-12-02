@@ -1,13 +1,15 @@
 # Maintenance quick start (read this first, months later)
 
 **What runs by itself:** every day, `custom-upstream-sync` in both forks checks
-for a new official release. It integrates the release on a `sync/…` branch,
-tests it, and opens an issue labelled `upstream-sync`. It never releases or
-deploys.
+for a new official release. It integrates the release on a `sync/…` branch and
+tests it. It never releases or deploys. Its outcome shows up in three places:
+- the run summary
+- a commit status `upstream-sync/<tag>` on the latest `custom` commit
+- a GitHub email whenever the run fails because it needs you
 
-**When an `upstream-sync` issue appears:**
+**When a sync run reports something:**
 
-| The issue says | Do this |
+| The run / status says | Do this |
 |---|---|
 | ready | Look at the compare link, merge the branch into `custom`, then release (below). |
 | tests failed | Open the linked failed run. Fix on a `fix/` branch from the sync branch, then merge. |
