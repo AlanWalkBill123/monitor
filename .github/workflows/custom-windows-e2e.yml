@@ -43,14 +43,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           AGENT_BRANCH: ${{ inputs.agent_branch || 'custom' }}
+        # The build of the branch's current head commit, and no other: the run
+        # listing can lag behind, and a stale build would pass for the new one.
         run: |
-          run=$(gh run list -R AlanWalkBill123/agent -w custom-ci.yml -b "$AGENT_BRANCH" --status success -L 1 --json databaseId,headSha -q '.[0]')
-          id=$(jq -r '.databaseId // empty' <<<"$run")
-          [ -n "$id" ] || { echo "::error::no successful custom-ci run on the agent's $AGENT_BRANCH"; exit 1; }
+          head=$(gh api "repos/AlanWalkBill123/agent/commits/$AGENT_BRANCH" -q .sha)
+          id=$(gh run list -R AlanWalkBill123/agent -w custom-ci.yml --commit "$head" --status success -L 1 --json databaseId -q '.[0].databaseId // empty')
+          [ -n "$id" ] || { echo "::error::no successful custom-ci run for the agent's $AGENT_BRANCH head $head"; exit 1; }
+          [ "$(gh run view "$id" -R AlanWalkBill123/agent --json headSha -q .headSha)" = "$head" ] || { echo "::error::run $id is not for $head"; exit 1; }
           gh run download "$id" -R AlanWalkBill123/agent -n monitor-agent-windows -D agent
           (cd agent && sha256sum -c sha256sums.txt)
           version=$(cat agent/version.txt)
-          echo "agent $version from run $id (AlanWalkBill123/agent@$(jq -r .headSha <<<"$run")), sha256 $(cut -d' ' -f1 agent/sha256sums.txt)" |
+          echo "agent $version from run $id (AlanWalkBill123/agent@$head), sha256 $(cut -d' ' -f1 agent/sha256sums.txt)" |
             tee -a "$GITHUB_STEP_SUMMARY"
           ./scripts/windows-agent.sh --artifact agent/monitor-agent-x86_64-pc-windows-msvc.exe "$version"
 
