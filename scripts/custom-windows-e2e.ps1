@@ -97,7 +97,10 @@ for ($i = 0; $i -lt 8; $i++) {
     Invoke-WebRequest -UseBasicParsing $url -OutFile $file
     $size += (Get-Item $file).Length
 }
-Start-Sleep 4
+# The hub books held readings into the totals about once a minute: wait for
+# the download to appear, then one more booking so nothing late is missed.
+WaitFor { ((Node).total_rx - $before) -ge 0.97 * $size } 'the download booked' 180
+Start-Sleep 70
 $ratio = ((Node).total_rx - $before) / $size
 Write-Host ('hub booked {0:n3} x a {1:n0}-byte download' -f $ratio, $size)
 if ($ratio -lt 0.97 -or $ratio -gt 1.15) { Fail "booked traffic is $ratio x the download" }
