@@ -1,0 +1,113 @@
+# Enhanced fork: the Windows agent against this hub, end to end, on GitHub's
+# Windows runner. Tests only: the token is read-only and nothing is published.
+#
+# 1. hub (Linux): takes the Windows executable from the agent repository's
+#    latest successful custom-ci run, checks it against that run's checksum,
+#    embeds it as a `test` build, and builds the hub.
+# 2. windows: runs that hub under WSL1 and installs, checks, reconnects,
+#    upgrades and uninstalls the agent through the panel's PowerShell command
+#    (scripts/custom-windows-e2e.ps1), with a throwaway node and token.
+name: custom-windows-e2e
+
+on:
+  push:
+    branches: [custom, "feat/windows*"]
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+    inputs:
+      agent_branch:
+        description: "Agent branch whose latest successful custom-ci Windows build is tested"
+        default: custom
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: custom-windows-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The agent's Windows CI build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_BRANCH: ${{ inputs.agent_branch || 'custom' }}
+        run: |
+          run=$(gh run list -R AlanWalkBill123/agent -w custom-ci.yml -b "$AGENT_BRANCH" --status success -L 1 --json databaseId,headSha -q '.[0]')
+          id=$(jq -r '.databaseId // empty' <<<"$run")
+          [ -n "$id" ] || { echo "::error::no successful custom-ci run on the agent's $AGENT_BRANCH"; exit 1; }
+          gh run download "$id" -R AlanWalkBill123/agent -n monitor-agent-windows -D agent
+          (cd agent && sha256sum -c sha256sums.txt)
+          version=$(cat agent/version.txt)
+          echo "agent $version from run $id (AlanWalkBill123/agent@$(jq -r .headSha <<<"$run")), sha256 $(cut -d' ' -f1 agent/sha256sums.txt)" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          ./scripts/windows-agent.sh --artifact agent/monitor-agent-x86_64-pc-windows-msvc.exe "$version"
+
+      - run: ./scripts/theme.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web-admin/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web-admin
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
+      - run: cargo build --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hub-for-wsl
+          path: target/debug/monitor-hub
+          retention-days: 3
+
+  windows:
+    needs: hub
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0 (signed tag)
+        with:
+          distribution: Debian-13
+          wsl-version: 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hub-for-wsl
+      - name: End to end
+        shell: pwsh
+        run: |
+          # The hub under WSL1, which shares Windows' network stack: loopback
+          # reaches it. Start-Process keeps wsl.exe, and with it the hub, alive.
+          [IO.File]::WriteAllText("$PWD/start-hub.sh", 'cp monitor-hub /tmp/hub && chmod +x /tmp/hub && echo $$ >/tmp/hub.pid && exec /tmp/hub --listen 127.0.0.1:28080 --db /tmp/hub.db >>/tmp/hub.log 2>&1' + "`n")
+          function StartHub {
+            Start-Process wsl.exe -ArgumentList '--', 'sh', './start-hub.sh' -WindowStyle Hidden | Out-Null
+            for ($i = 0; $i -lt 60; $i++) { try { Invoke-RestMethod http://127.0.0.1:28080/api/me | Out-Null; return } catch { Start-Sleep 1 } }
+            wsl -- cat /tmp/hub.log
+            throw 'the hub did not start'
+          }
+          StartHub
+          $password = (wsl -- sh -c "sed -n 's/.*Emergency password: //p' /tmp/hub.log").Trim()
+          try {
+            ./scripts/custom-windows-e2e.ps1 -Hub http://127.0.0.1:28080 -Password $password -RestartHub {
+              wsl -- sh -c 'kill $(cat /tmp/hub.pid)'
+              Start-Sleep 2
+              StartHub
+            }
+          } finally {
+            Write-Host '--- hub log'
+            wsl -- sh -c 'grep -v "Emergency password" /tmp/hub.log | tail -40'
+            Write-Host '--- agent log'
+            Get-Content (Join-Path $env:ProgramData 'monitor-agent\logs\agent.log') -Tail 30 -ErrorAction SilentlyContinue
+          }
