@@ -2,6 +2,7 @@ import { ArrowUpCircle, Bell, Database, LayoutDashboard, Palette, Radio, Server,
 import { useEffect, useRef } from "react"
 
 import { behind, type Node, outdatedAgents } from "@/lib/api"
+import { linuxNodes, outdatedWindows } from "@/lib/windows"
 import { Dashboard } from "@/pages/Dashboard"
 import { Data } from "@/pages/Data"
 import { Nodes } from "@/pages/Nodes"
@@ -63,7 +64,9 @@ export function Admin({
   // page, or when the lookup failed and the page has nothing to say.
   const updates =
     !!versions?.notice
-    && (behind(versions.hub, versions.hub_latest) || outdatedAgents(nodes, versions.agent_latest).length > 0)
+    && (behind(versions.hub, versions.hub_latest)
+      || outdatedAgents(linuxNodes(nodes), versions.agent_latest).length > 0
+      || (!!versions.windows_agent && outdatedWindows(nodes, versions.windows_agent.version).length > 0))
   return (
     <div className="flex flex-col gap-6 md:flex-row">
       <nav ref={navRef} className="flex gap-1 overflow-x-auto md:w-44 md:shrink-0 md:flex-col md:overflow-visible">

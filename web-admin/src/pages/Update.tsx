@@ -10,8 +10,17 @@ import { Switch } from "@/components/ui/switch"
 import { Command, copy, OptionRow } from "@/components/common"
 import { api, behind, type Node, outdatedAgents } from "@/lib/api"
 import { upgradeCommand } from "@/lib/commands"
+import { linuxNodes } from "@/lib/windows"
+import { EnhancedHubNote, WindowsUpdateCard } from "@/pages/Windows"
 
-export type Versions = { hub: string; hub_latest: string; agent_latest: string; notice: boolean }
+export type Versions = {
+  hub: string
+  hub_latest: string
+  agent_latest: string
+  notice: boolean
+  /** Enhanced fork: the bundled Windows agent, null without one. */
+  windows_agent?: { version: string; source: string } | null
+}
 
 /**
  * What is running and what is published. Read once per panel load: the hub holds
@@ -67,7 +76,8 @@ export function Update({ versions, reload, nodes, site, refusal }: {
 }) {
   const [saving, setSaving] = useState(false)
   if (!versions) return null
-  const outdated = outdatedAgents(nodes, versions.agent_latest)
+  // Enhanced fork: Windows nodes have their own card and are never offered the Linux command.
+  const outdated = outdatedAgents(linuxNodes(nodes), versions.agent_latest)
   const offline = outdated.filter((n) => !n.online).length
   const upgrade = refusal ? "" : upgradeCommand(site)
   const unreachable = !versions.hub_latest && !versions.agent_latest
@@ -109,6 +119,7 @@ export function Update({ versions, reload, nodes, site, refusal }: {
             )}
           </div>
         </div>
+        <EnhancedHubNote />
       </Card>
 
       <Card className="gap-4 p-5">
@@ -188,6 +199,8 @@ export function Update({ versions, reload, nodes, site, refusal }: {
           </>
         )}
       </Card>
+
+      <WindowsUpdateCard nodes={nodes} site={site} refusal={refusal} bundle={versions.windows_agent} />
 
       <OptionRow
         title="更新提醒"

@@ -11,6 +11,9 @@ import { Command, ConfirmDialog, copy, Field, OptionRow } from "@/components/com
 import { nameText } from "@/components/pickers"
 import { api, badIfaceName, currentIface, type IfaceChoice, ifaceChoice, ifaceSpec, type Node } from "@/lib/api"
 import { installCommand, registerCommand } from "@/lib/commands"
+import { windowsInstallCommand } from "@/lib/windows"
+import { useVersions } from "@/pages/Update"
+import { type Platform, PlatformPicker, platformOf, WindowsInstallNotes } from "@/pages/Windows"
 import type { Settings } from "@/lib/settings"
 
 // The window lives on the hub; this reads it back and counts down, which is also
@@ -249,6 +252,9 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
   const [confirmRotate, setConfirmRotate] = useState(false)
   const iface = useIfaceOption(currentIface(node))
   const interval = useIntervalOption(node.interval)
+  // Enhanced fork: Linux or Windows, preselected from what the node reports.
+  const [platform, setPlatform] = useState<Platform>(platformOf(node))
+  const bundle = useVersions().versions?.windows_agent
 
   // Read as the dialog opens rather than carried in the node list, where it
   // would share an answer with strings agents report. A token rotated meanwhile
@@ -261,7 +267,11 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
     return () => { live = false }
   }, [node.id])
 
-  const command = token && iface.valid ? installCommand(site, token, interval.flag, iface.flag) : ""
+  const command = !token
+    ? ""
+    : platform === "windows"
+      ? bundle ? windowsInstallCommand(site, token, interval.flag) : ""
+      : iface.valid ? installCommand(site, token, interval.flag, iface.flag) : ""
   const placeholder = token ? "网卡名有误，改正后显示命令" : unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
 
   async function rotate() {
@@ -293,10 +303,11 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
           {node.agent_version && <DialogDescription>当前 agent v{node.agent_version}</DialogDescription>}
         </DialogHeader>
         <div className="space-y-5">
+          <PlatformPicker value={platform} onPick={setPlatform} />
           <section className="space-y-3">
             <h3 className="text-sm font-medium">安装选项</h3>
             <IntervalOption option={interval} />
-            <IfaceOption option={iface} />
+            {platform === "windows" ? <WindowsInstallNotes bundle={bundle} /> : <IfaceOption option={iface} />}
           </section>
           <section className="space-y-2 border-t pt-5">
             <h3 className="text-sm font-medium">安装命令</h3>

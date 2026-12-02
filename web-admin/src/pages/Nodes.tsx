@@ -14,6 +14,7 @@ import { DragHandle, useDragOrder } from "@/components/drag"
 import { GroupFilter, nameText, NodeSearch, searchNodes, useGroupFilter } from "@/components/pickers"
 import { api, byName, groupsOf, inGroup, keepOrder, type Node, shortAddress, type Source } from "@/lib/api"
 import { uninstallCommand } from "@/lib/commands"
+import { isWindows, windowsUninstallCommand } from "@/lib/windows"
 import { bytes, FOREVER, money, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
 import { expiryWindow, isExpired, isExpiring } from "@/lib/renewal"
@@ -303,7 +304,9 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
     return () => removeEventListener("resize", thaw)
   }, [frozen])
   const col = (i: number) => frozen?.shares[i] ? { width: `${frozen.shares[i] * 100}%` } : undefined
-  const uninstall = refusal ? "" : uninstallCommand(site)
+  // Enhanced fork: a Windows node is uninstalled from PowerShell.
+  const windowsNode = !!deleting && isWindows(deleting)
+  const uninstall = refusal ? "" : windowsNode ? windowsUninstallCommand(site) : uninstallCommand(site)
 
   // Under a filter the rows on screen are not the order, so a handle cannot
   // move one. A press says why and offers the way out, which a disabled
@@ -535,7 +538,9 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
               </div>
               <Command>{uninstall}</Command>
               <p className="text-xs text-muted-foreground">
-                在这台机器上以 root 执行，停止 agent，删除二进制、env 文件和服务文件。
+                {windowsNode
+                  ? "在这台机器的管理员 PowerShell 中执行，停止并删除服务、程序、配置和日志。"
+                  : "在这台机器上以 root 执行，停止 agent，删除二进制、env 文件和服务文件。"}
               </p>
             </div>
           )}
