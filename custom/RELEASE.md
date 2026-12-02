@@ -28,9 +28,23 @@ and fork release `N`:
 
 No `latest` image tag is published.
 
+## Supply chain
+
+- Every external action in the `custom-*` workflows is pinned to a full commit
+  SHA. Each SHA was checked as a verified commit of the tagged release named in
+  its comment.
+- `cross` is installed with `--locked --version 0.2.5`, the version the builds
+  were tested with.
+- To update a pin, resolve the new tag to its SHA with
+  `gh api repos/<owner>/<action>/commits/<tag>`, check
+  `.commit.verification.verified`, and run custom-ci and custom-build again.
+- Upstream's own workflows are left as upstream wrote them.
+
 ## Publishing a release (owner)
 
-1. `custom` is green in `custom-ci` and `custom-build`.
+1. `custom` is green in `custom-ci` and `custom-build`. The amd64 and arm64
+   images each pass the container test on a runner of their own architecture.
+   The release notes are committed as `custom/notes/<tag>.md`.
 2. Actions → **custom-release** → Run workflow on branch `custom`:
    - `release`: `N`
    - `confirm`: the exact tag, for example `custom-v1.6.0.1`

@@ -106,11 +106,14 @@ settings.
 
 ### What rollback changes
 
-- **Automatic expiry extension comes back.** Official images ignore the
-  `auto_renew` setting, so on the next quarter-hour pass they again roll
-  forward the expiry date of every online node past its date, and send
-  「已自动续期」. If that must not happen, stop or disconnect those agents
-  before rolling back, or restore the pre-upgrade backup.
+- **Automatic expiry extension comes back, whichever rollback you use.**
+  Official images ignore the `auto_renew` setting. On their next quarter-hour
+  pass they roll forward the expiry date of every online node past its date,
+  and send 「已自动续期」.
+  - **Restoring a backup does not prevent this.** The restored data is simply
+    rolled forward on that pass.
+  - To avoid it, renew or update the affected nodes' dates before rolling
+    back, or keep their agents disconnected until you have.
 - The dashboard, the `已过期` filter and the overdue section of the daily
   digest disappear. The stored `auto_renew` key stays in the database, unused
   and harmless.
