@@ -66,7 +66,11 @@ changes.
 - Fork workflows use their own filenames (`custom-*.yml`) and their own tag
   namespace (`custom-v*`). Never push upstream-style `v*` tags.
 - Publishing a release, pushing a container image, or pushing a release tag
-  requires explicit owner approval each time.
+  requires explicit owner approval each time. Only `custom-release.yml`
+  publishes. It runs on manual dispatch only, and its publish job is gated by
+  the protected `release` environment. See `custom/RELEASE.md`.
+- Fork documentation lives in `custom/`, because upstream git-ignores `docs/`.
+  Deployment, upgrade and rollback are in `custom/DEPLOYMENT.md`.
 - No production deployments from CI. Production credentials never go into
   GitHub Actions.
 - Do not push to the upstream repositories. Do not force-push.

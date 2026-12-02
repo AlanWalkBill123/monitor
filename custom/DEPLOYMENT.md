@@ -1,0 +1,139 @@
+# Enhanced Monitor Hub: upgrade, verification and rollback (Docker Compose)
+
+This applies to a deployment that runs the **official** image
+`ghcr.io/monitor-probe/monitor:<version>` with Docker Compose, keeping its data
+in a volume mounted on `/data`.
+
+The enhanced image is a drop-in replacement for the same upstream version:
+
+| Enhanced image | Upstream base | Database schema |
+|---|---|---|
+| `ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.1` | v1.6.0 | 15, the same as upstream v1.6.0 |
+
+The image layout, user (65534), port (28080), entrypoint (`--db /data/monitor.db`),
+volume path and command-line flags are all upstream's. Only the `image:` line of
+the compose file changes.
+
+## 0. Before you start
+
+- Upgrade from **official v1.6.0**. On an older official version, upgrade to the
+  official v1.6.0 first and check that it works. Then switch to the enhanced
+  image.
+- Note the image the service runs now, so you can roll back to it exactly:
+  ```sh
+  docker compose images            # or: docker inspect --format '{{.Config.Image}}' <container>
+  ```
+- Agents need no change. Linux agents keep using the official agent and its
+  signature check.
+
+## 1. Back up (consistent)
+
+Take **both** backups.
+
+**a. Database snapshot from the panel (the hub keeps running).** In the panel go
+to 数据 → 备份 and download the file. The hub writes it with SQLite
+`VACUUM INTO`, which gives a consistent copy even while agents report.
+
+**b. Whole volume while stopped.** This includes `themes/` and any installed
+themes. The database is only guaranteed consistent when the hub is stopped,
+because SQLite WAL keeps recent writes in `monitor.db-wal`.
+```sh
+docker compose stop monitor
+docker run --rm -v <volume-name>:/data:ro -v "$PWD":/backup busybox \
+  tar -C /data -cf /backup/monitor-data-$(date +%F).tar .
+```
+`<volume-name>` is shown by `docker volume ls`. It is usually
+`<project>_<volume>`. For a bind mount, copy the host directory with
+`cp -a` while the hub is stopped.
+
+Keep the backups off the server as well.
+
+## 2. Replace the image
+
+In `docker-compose.yml` change **only** the image:
+```yaml
+services:
+  monitor:
+    image: ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.1   # was ghcr.io/monitor-probe/monitor:1.6.0
+    # ports, volumes, environment, command: leave unchanged
+```
+Then run:
+```sh
+docker compose pull monitor
+docker compose up -d monitor
+docker compose logs --tail=50 monitor
+```
+Volumes, environment variables (`TZ`, …) and flags (`--site`, `--listen`, …)
+carry over unchanged.
+
+## 3. Verify
+
+1. Sign in with the existing password. You should land on **总览**.
+2. Node count, names, expiry dates, prices and groups are unchanged. Settings
+   (site name, notification channels, `notify_expiry`) are unchanged.
+3. Agents show online again within a minute.
+4. 节点 → the `已过期` and `即将到期` filters work.
+5. 设置 → **在线节点自动顺延到期时间** is **on**, as upstream behaves. Switch
+   it **off** if online nodes should not be treated as renewed. Switching it
+   changes no existing date.
+6. If `notify_expiry` should be 30 days: 通知 → 到期提醒 → `30`.
+7. Optional: add a test node and copy its Linux install command. The hub must
+   still relay the signed official agent from `/agent/x86_64`.
+
+## 4. Roll back
+
+### In place, to the previous image (fast)
+
+Put the previous `image:` line back, then run:
+```sh
+docker compose up -d monitor
+```
+The enhanced v1.6.0 build makes no database migration, so official v1.6.0 opens
+the same database. This was tested in CI: data, settings and agents all
+survived.
+
+### From the backup (exact pre-upgrade state)
+
+```sh
+docker compose stop monitor
+docker run --rm -v <volume-name>:/data -v "$PWD":/backup busybox \
+  sh -c 'rm -rf /data/* && tar -C /data -xf /backup/monitor-data-<date>.tar && chown -R 65534:65534 /data'
+# restore the previous image: line, then
+docker compose up -d monitor
+```
+This discards everything written after the backup: renewals, history and
+settings.
+
+### What rollback changes
+
+- **Automatic expiry extension comes back.** Official images ignore the
+  `auto_renew` setting, so on the next quarter-hour pass they again roll
+  forward the expiry date of every online node past its date, and send
+  「已自动续期」. If that must not happen, stop or disconnect those agents
+  before rolling back, or restore the pre-upgrade backup.
+- The dashboard, the `已过期` filter and the overdue section of the daily
+  digest disappear. The stored `auto_renew` key stays in the database, unused
+  and harmless.
+
+## Database migration limitations
+
+- Roll back in place **only to the same upstream base version** (v1.6.0 for
+  `v1.6.0-custom.N`).
+- Later enhanced releases will follow later upstream versions, and those can
+  migrate the schema. An older binary does not refuse a database stamped by a
+  newer one, so running an older image on a migrated database is unsupported
+  and may misbehave silently. In that case restore the backup taken before the
+  upgrade.
+- A test database opening successfully proves only that the schema is
+  compatible. It does not prove a production rollback is safe. Always keep the
+  pre-upgrade backup until the new version has run well for some time.
+- Never run two hubs, of any image, on the same volume at the same time.
+
+## Image visibility (first release only)
+
+GHCR creates a new package as **private**. After the first publish, the owner
+makes it public once:
+<https://github.com/users/AlanWalkBill123/packages/container/monitor/settings>
+→ Change visibility → Public.
+
+Until then, `docker compose pull` needs `docker login ghcr.io`.
