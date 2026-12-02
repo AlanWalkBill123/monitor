@@ -488,6 +488,9 @@ pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<N
     {
         return Ok(None);
     }
+    // Enhanced fork: with auto-renew off nothing rolls an overdue date forward,
+    // so an overdue node is listed every day until an admin updates its date.
+    let overdue = app.db.get("auto_renew").as_deref() == Some("off");
     let mut soon: Vec<(NaiveDate, i64, String)> = app
         .db
         .nodes()?
@@ -495,11 +498,15 @@ pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<N
         .filter_map(|n| {
             let date = n.expires_at.as_deref()?.parse::<NaiveDate>().ok()?;
             let left = (date - Zone::billing(&n.billing_timezone, &hub).date(now)).num_days();
-            (0..=days).contains(&left).then_some((date, left, n.name))
+            ((0..=days).contains(&left) || (overdue && left < 0)).then_some((date, left, n.name))
         })
         .collect();
     soon.sort();
     app.db.set("notify_expiry_sent", &today.to_string())?;
+    // Sorted by date, so any overdue node comes first.
+    if soon.first().is_some_and(|(_, left, _)| *left < 0) {
+        return Ok(Some(overdue_digest(&soon)));
+    }
     let items = soon
         .iter()
         .map(|(date, left, name)| {
@@ -511,6 +518,42 @@ pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<N
         })
         .collect();
     Ok(batch("expiry", "⏳", "即将到期", items))
+}
+
+/// Enhanced fork: the daily digest when some node is overdue, as one alert in
+/// two sections, 已过期 then 即将到期, each most urgent first. The event stays
+/// `expiry`, so configured receivers keep matching it. At most `LISTED` nodes
+/// are named in all, overdue first, for the same message limits as `batch`.
+fn overdue_digest(items: &[(NaiveDate, i64, String)]) -> Note {
+    let (gone, due): (Vec<_>, Vec<_>) = items.iter().partition(|(_, left, _)| *left < 0);
+    let mut lines = Vec::new();
+    let mut room = LISTED;
+    let mut section = |label: &str, rows: &[&(NaiveDate, i64, String)]| {
+        if rows.is_empty() {
+            return;
+        }
+        lines.push(format!("{label}（{}）", rows.len()));
+        for (date, left, name) in rows.iter().take(room) {
+            lines.push(match *left {
+                l if l < 0 => format!("{name} · {date} 已过期 {} 天", -l),
+                0 => format!("{name} · {date} 今天到期"),
+                l => format!("{name} · {date} 还剩 {l} 天"),
+            });
+        }
+        if rows.len() > room {
+            lines.push(format!("……另外 {} 台", rows.len() - room));
+        }
+        room = room.saturating_sub(rows.len());
+    };
+    section("已过期", &gone);
+    section("即将到期", &due);
+    let title = if due.is_empty() {
+        format!("⏳ {} 台节点已过期", gone.len())
+    } else {
+        format!("⏳ {} 台节点已过期，{} 台即将到期", gone.len(), due.len())
+    };
+    let node = items.iter().map(|(.., name)| name.as_str()).collect::<Vec<_>>().join(", ");
+    Note { event: "expiry", node, title, message: lines.join("\n"), ..Default::default() }
 }
 
 /// One alert for any number of nodes: a list in the message, the names in
@@ -1290,5 +1333,72 @@ mod tests {
         assert_eq!(note.title, "⏳ 2 台节点即将到期");
         assert_eq!(note.message, "today · 2026-09-15 今天到期\nsoon · 2026-09-20 还剩 5 天");
         assert!(expiry_digest(&app, at(10)).unwrap().is_none(), "once per day");
+    }
+
+    /// Enhanced fork: with auto-renew off the digest also lists overdue nodes,
+    /// in their own section ahead of the upcoming ones; on, it is upstream's.
+    #[test]
+    fn the_digest_lists_overdue_nodes_while_auto_renew_is_off() {
+        let at = |d, h| Local.with_ymd_and_hms(2026, 9, d, h, 0, 0).unwrap();
+        let app = app();
+        with_channel(&app);
+        for (name, date) in [
+            ("later", "2026-10-30"),
+            ("soon", "2026-09-20"),
+            ("today", "2026-09-15"),
+            ("gone", "2026-09-14"),
+            ("long-gone", "2026-08-01"),
+        ] {
+            let id = node(&app, name, false, 0);
+            app.db.set_expiry(id, date).unwrap();
+        }
+        // On, and unset: upstream's digest, the overdue left out.
+        for setting in ["on", ""] {
+            app.db.set("auto_renew", setting).unwrap();
+            app.db.set("notify_expiry_sent", "").unwrap();
+            let note = expiry_digest(&app, at(15, 9)).unwrap().unwrap();
+            assert_eq!(note.title, "⏳ 2 台节点即将到期", "auto_renew={setting:?}");
+            assert_eq!(note.message, "today · 2026-09-15 今天到期\nsoon · 2026-09-20 还剩 5 天");
+        }
+        app.db.set("auto_renew", "off").unwrap();
+        app.db.set("notify_expiry_sent", "").unwrap();
+        let note = expiry_digest(&app, at(15, 9)).unwrap().unwrap();
+        assert_eq!(note.event, "expiry", "receivers keep matching the same event");
+        assert_eq!(note.title, "⏳ 2 台节点已过期，2 台即将到期");
+        assert_eq!(
+            note.message,
+            "已过期（2）\nlong-gone · 2026-08-01 已过期 45 天\ngone · 2026-09-14 已过期 1 天\n\
+             即将到期（2）\ntoday · 2026-09-15 今天到期\nsoon · 2026-09-20 还剩 5 天"
+        );
+        assert_eq!(note.node, "long-gone, gone, today, soon");
+        assert!(expiry_digest(&app, at(15, 10)).unwrap().is_none(), "still once per day");
+        // Listed again the next day, a day further overdue.
+        let note = expiry_digest(&app, at(16, 9)).unwrap().unwrap();
+        assert!(note.message.contains("gone · 2026-09-14 已过期 2 天"), "{}", note.message);
+        // Only overdue nodes left in the window.
+        app.db.set("notify_expiry", "1").unwrap();
+        let note = expiry_digest(&app, at(25, 9)).unwrap().unwrap();
+        assert_eq!(note.title, "⏳ 4 台节点已过期");
+        assert!(!note.message.contains("即将到期"));
+        // 0 still switches every expiry reminder off.
+        app.db.set("notify_expiry", "0").unwrap();
+        assert!(expiry_digest(&app, at(26, 9)).unwrap().is_none());
+    }
+
+    /// Enhanced fork: a long overdue list names at most `LISTED` nodes in all.
+    #[test]
+    fn the_overdue_digest_stays_within_message_limits() {
+        let items: Vec<_> = (0..30)
+            .map(|i| (NaiveDate::from_ymd_opt(2026, 8, 1).unwrap(), -10 + i / 2, format!("n{i:02}")))
+            .collect();
+        let note = overdue_digest(&items);
+        let named = note.message.lines().filter(|l| l.contains(" · ")).count();
+        assert_eq!(named, LISTED);
+        assert!(
+            note.message.contains("已过期（20）") && note.message.contains("即将到期（10）"),
+            "{}",
+            note.message
+        );
+        assert!(note.message.ends_with("……另外 10 台"), "{}", note.message);
     }
 }
