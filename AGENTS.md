@@ -16,6 +16,23 @@ Upstream sync is a **merge** of an upstream tag into a `sync/<tag>` branch, whic
 is tested and then merged into `custom`. Do not rebase `custom` and do not
 overwrite it automatically.
 
+## Start here (every session)
+
+1. Read `custom/MAINTENANCE.md`; `custom/QUICKSTART.md` is the one-page version.
+2. Get up to date and check the baseline:
+   `git fetch origin && git switch custom && git pull --ff-only && cat custom/UPSTREAM`
+3. Work on a `feat/*` or `fix/*` branch. Never commit on `main`, and never
+   force-push.
+4. Before merging into `custom`, check CI on the pushed branch:
+   - custom-ci (automatic)
+   - custom-build and custom-windows-e2e (dispatch them) where containers or
+     Windows are affected
+5. Releases go only through `custom-release` and the owner's approval.
+
+Upstream releases are integrated by `custom-upstream-sync.yml` on `sync/*`
+branches; see MAINTENANCE.md. Merge such a branch only after its tests pass,
+and keep upstream history (`--no-ff` merges, no squash or rebase).
+
 ## Scope of the fork
 
 Only these features exist on top of upstream:

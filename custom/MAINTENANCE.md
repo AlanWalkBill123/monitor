@@ -1,0 +1,261 @@
+# Enhanced Monitor: maintenance guide
+
+This covers both forks. The agent fork's `custom/MAINTENANCE.md` holds its
+own specifics.
+
+| | Hub | Agent |
+|---|---|---|
+| Fork | AlanWalkBill123/monitor | AlanWalkBill123/agent |
+| Upstream | monitor-probe/monitor | monitor-probe/agent |
+| Integrated upstream baseline | `custom/UPSTREAM` (v1.6.0) | `custom/UPSTREAM` (v1.3.0) |
+| What the fork adds | dashboard and renewals, 已过期 filter, auto-renew switch, overdue digest, Windows install/update/uninstall, the bundled Windows agent | the native Windows agent (`src/windows/`) |
+| What it releases | `custom-vX.Y.Z.N` + `ghcr.io/alanwalkbill123/monitor:vX.Y.Z-custom.N` | `custom-vX.Y.Z.N`: the Windows exe only (Linux uses the official signed agent) |
+
+## Branches
+
+| Branch | Purpose |
+|---|---|
+| `main` | Clean upstream mirror. Never commit to it. |
+| `custom` | The default branch: development and releases. |
+| `feat/*`, `fix/*` | Your changes, merged into `custom` after CI. |
+| `sync/<tag>-<custom sha>` | Upstream integration candidates, created by the sync workflow. |
+| `sync-sim/*`, `test/*` | Simulations and tests only; delete them afterwards. |
+
+There is no force-pushing anywhere. Upstream history is merged (`--no-ff`),
+never rebased or squashed.
+
+## Versions
+
+| Thing | Rule | Example |
+|---|---|---|
+| Upstream baseline | `custom/UPSTREAM`: tag and commit, changed only by merging a sync branch | `v1.6.0` / `c08d61f…` |
+| Cargo version | Upstream's, never edited by the fork | `1.6.0` |
+| Hub release tag / image | `custom-vX.Y.Z.N` / `vX.Y.Z-custom.N`; N starts at 1 for each new upstream baseline | `custom-v1.6.0.3`, `custom-v1.7.0.1` |
+| Windows agent reported version | `X.Y.Z.N`: digits only, so the hub's numeric comparison orders it | `1.3.0.1` |
+| Windows agent release tag | `custom-vX.Y.Z.N`, where N = `WINDOWS_REVISION` in `src/windows/mod.rs` (the sync resets it to 1 on a new upstream version) | `custom-v1.3.0.1` |
+
+`custom-release` refuses any number that isn't the next in its baseline's
+sequence, an existing tag, an image that already exists, and a baseline older
+than one already released. No `latest` tag is ever published.
+
+## Automated upstream synchronization
+
+`.github/workflows/custom-upstream-sync.yml` runs daily at 04:23 UTC on
+`custom`, and on demand (Actions → custom-upstream-sync → Run workflow):
+
+```
+detect (read) ── nothing newer ─────────────────────────► summary "up to date", done
+   │ newer stable release (numeric compare; drafts and prereleases skipped)
+   │ (a moved upstream tag, or an API error, fails the run instead)
+   ▼
+integrate (contents: write; git only, no upstream code runs)
+   │ fetch the release's exact commit (no upstream tags)
+   │ sync/<tag>-<custom sha> from custom; merge --no-ff; record custom/UPSTREAM;
+   │ agent: WINDOWS_REVISION back to 1 on a new upstream version
+   ├─ conflict ────────────► report: conflicting files; nothing pushed
+   ├─ upstream workflow change ─► report: needs you; nothing pushed
+   ├─ custom moved meanwhile ───► nothing pushed; the next run retries
+   ▼ push the sync branch
+test (actions: write) ── dispatches existing CI on the branch, waits for runs of exactly that commit
+   │ hub: custom-ci, custom-build (amd64+arm64 containers), custom-windows-e2e (pinned agent)
+   │ agent: custom-ci (Linux + official hub e2e; Windows tests, service, traffic, virt)
+   ▼
+report (issues, pull requests) ── summary + one issue per release ("Upstream sync: <repo> <tag>"),
+                                   later attempts as comments; PR to custom if Actions may open PRs
+```
+
+It never merges into `custom`, tags, releases, publishes or deploys.
+Releasing stays with `custom-release` and your approval.
+
+Repeats are suppressed:
+- Runs are serialised by a concurrency group.
+- A sync branch for the same release and custom head means "in progress".
+- An attempt that stopped without a branch is recorded in its issue (`sync-attempt: <custom sha>`) and not repeated until `custom` changes.
+
+## Handling an upstream release
+
+1. **Read the issue** (label `upstream-sync`), or the run summary.
+2. **Ready (all tests passed):** review the diff (`compare/custom...sync/<tag>-<sha>`), then merge:
+   ```sh
+   git fetch origin && git switch custom && git pull --ff-only
+   git merge --ff-only origin/sync/v1.7.0-abc1234   # or merge the pull request
+   git push origin custom
+   ```
+   If `custom` moved since the branch was made, a fast-forward is impossible.
+   Run the sync workflow again: it builds a fresh branch from the new head and
+   retests it.
+3. **Release:** follow "Releases" below. For the hub, decide first whether it
+   needs a new Windows agent (see "Hub and agent together").
+4. **Tests failed:** the issue links the failed runs. Fix on the sync branch,
+   never by editing upstream code silently:
+   ```sh
+   git switch -c fix/sync-v1.7.0 origin/sync/v1.7.0-abc1234
+   # fix, commit, push, open a PR into custom; CI runs on push
+   ```
+5. **Close the issue** once merged.
+
+### Resolving a synchronization conflict
+
+```sh
+git fetch origin && git switch custom && git pull --ff-only
+git fetch --no-tags https://github.com/monitor-probe/monitor <upstream commit from the issue>
+git switch -c sync/v1.7.0-manual
+git merge --no-ff FETCH_HEAD -m "sync: merge upstream v1.7.0 (<commit>)"
+# resolve the listed files, keeping both upstream's change and ours:
+#   fork-only code lives in new files; in upstream files, re-apply our small
+#   hunks ("Enhanced fork" comments mark them)
+git add -A && git commit
+# record the baseline (and, in the agent, set WINDOWS_REVISION and the
+# AGENT_VERSION concat back to "1" if Cargo's version changed):
+sed -i 's/^tag=.*/tag=v1.7.0/; s/^commit=.*/commit=<commit>/' custom/UPSTREAM
+git commit -am "sync: record upstream baseline v1.7.0"
+git push -u origin sync/v1.7.0-manual        # custom-ci runs on push (sync/**)
+```
+Then dispatch `custom-build` and `custom-windows-e2e` on that branch, and merge
+into `custom` when everything is green.
+
+### Upstream workflow changes
+
+The sync stops whenever upstream changes `.github/workflows/`, for two reasons:
+GITHUB_TOKEN cannot push workflow files, and those files can publish. Integrate
+as for a conflict, with your own credentials. Then check:
+- `gh workflow list --all`: upstream `release.yml` must stay `disabled_manually`
+  (hub), or stay unregistered and blocked by the `v*` tag ruleset (agent).
+- Never enable an upstream publishing workflow.
+
+### Updating `main` (upstream mirror)
+
+It's independent of `custom`, and optional:
+```sh
+git fetch upstream --tags
+git switch main && git merge --ff-only v1.7.0 && git push origin main
+```
+Only ever fast-forward. If `--ff-only` refuses, `main` was changed by mistake:
+stop and ask. Pushing upstream workflow files needs your own credentials, not
+the workflow's.
+
+## Hub and agent together
+
+- **Only the hub changes:** the hub sync tests against the pinned Windows agent
+  (`windows-agent.pin`). Release a hub on its own; no agent release is needed.
+- **Only the agent changes:**
+  1. The agent sync tests Linux and Windows in the agent repo.
+  2. Test it against a real hub: in the hub repo, Actions → custom-windows-e2e →
+     Run, with `agent_branch` set to the agent's sync branch. The candidate's
+     own CI build is embedded as a test build. GITHUB_TOKEN cannot dispatch
+     across repositories, so this step is yours.
+  3. Merge the sync branch, then release the agent (approval).
+  4. Pin the new agent in the hub: edit `windows-agent.pin`
+     (`<version> <tag> <sha256 from sha256sums.txt>`) on a branch, push, and
+     dispatch `custom-build` and `custom-windows-e2e` on it. `custom-build`
+     checks the hash and the build-provenance attestation, and that a tampered
+     copy is refused.
+  5. Merge, then release the hub (approval).
+- **Both change:**
+  1. Integrate and release the agent first.
+  2. Then integrate the hub with the new pin, so the hub is tested against the
+     agent that will actually ship with it.
+- **An urgent hub security fix:** branch `fix/*` from `custom`, keep the
+  current pin, run the three hub workflows, merge, and release the hub with the
+  next number. No agent release is involved.
+
+The hub never bundles an unreleased or unverified agent. Release builds only
+take `windows-agent.pin`. Test builds (`--artifact`, `WINDOWS_AGENT_TEST_BUILD`)
+are labelled 测试构建 and exist only in the e2e workflow.
+
+## Adding your own features (also for future Claude Code sessions)
+
+1. Read `AGENTS.md` and this file.
+2. Get up to date, and confirm the baseline:
+   ```sh
+   git fetch origin && git switch custom && git pull --ff-only
+   cat custom/UPSTREAM
+   ```
+3. Create a branch: `git switch -c feat/<name>` (or `fix/<name>`).
+4. Read the upstream code you are touching. Make the smallest change:
+   - fork-only code in new files (`custom/`, `*/Dashboard.tsx`-style)
+   - small, commented ("Enhanced fork") hunks in upstream files
+   - no refactoring of upstream code
+5. Add tests next to the existing ones: `web-admin/src/lib/*.test.ts` and
+   Rust `#[test]`.
+6. Run the local checks (AGENTS.md), then commit in logical pieces.
+7. `git push -u origin feat/<name>`. custom-ci runs on push. Dispatch
+   custom-build (containers) and, for anything Windows-related,
+   custom-windows-e2e on the branch.
+8. Merge into `custom` with `--ff-only` once green. If a sync branch is open at
+   the same time, merge one, rebuild or retest the other on top, then merge it.
+9. Release when ready (below).
+
+## Releases
+
+Both repositories:
+1. Write `custom/notes/custom-vX.Y.Z.N.md`, then commit and push it to `custom`.
+2. Run Actions → custom-release on `custom`, with release `N` and confirm
+   `custom-vX.Y.Z.N`.
+3. The workflow reruns all tests and stops at the protected `release`
+   environment. Review the run, then approve.
+4. Hub: check the release, the image digest and anonymous pulls
+   (`docker pull ghcr.io/alanwalkbill123/monitor:vX.Y.Z-custom.N`).
+
+Agent first, if both are being released; see above.
+
+### Recovering from a partly failed release
+
+| Failed at | State | What to do |
+|---|---|---|
+| guard / tests | nothing published | Fix, then rerun with the same N |
+| hub publish: image pushed, release not created | image exists, no tag | Do not rerun (the guard refuses the existing image). Create the release by hand at the tested commit: `gh release create custom-vX.Y.Z.N bin/* --target <sha>` using the run's artifacts, with notes including the image digest. Or ask Claude Code to do it from the run. |
+| hub publish: release created | complete | Nothing |
+| agent publish: attestation done, release failed | no tag | Rerun the failed job (the guard allows it: no tag yet) |
+
+Never delete or overwrite a published tag or image. Publish the next N instead.
+
+## Production
+
+Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
+- Change the `image:` tag to the next `vX.Y.Z-custom.N` and run `docker compose up -d`.
+- Back up first (panel 数据 → 备份, plus the volume).
+- Roll back to an official image only knowing that the enhanced features go and
+  automatic expiry extension comes back.
+
+## GitHub Actions: what to know
+
+- **Scheduled workflows** run only from the default branch (`custom`).
+  - GitHub **disables them after 60 days without repository activity** in a
+    public repo and emails the owner.
+  - Re-enable in Actions → custom-upstream-sync → Enable workflow, or with
+    `gh workflow enable custom-upstream-sync.yml -R AlanWalkBill123/<repo>`.
+  - Any push to the repository counts as activity.
+- **GITHUB_TOKEN limits:**
+  - Its pushes trigger no workflows (hence the explicit dispatch).
+  - It cannot push `.github/workflows` changes.
+  - It cannot act on the other repository.
+  - It can open pull requests only if the repository allows it (below).
+- **Pull requests by Actions:** off in both repositories ("Allow GitHub Actions
+  to create and approve pull requests"), so the sync reports through issues
+  with a compare link. Turning it on lets the sync open the PR itself. It also
+  lets any workflow approve PRs, which matters only if branch protection with
+  required reviews is ever added.
+- **Supply chain:**
+  - Actions are pinned to commit SHAs (comment shows the version).
+  - `cross` is pinned to 0.2.5.
+  - Update a pin only to a verified commit (`gh api repos/<o>/<a>/commits/<tag>`),
+    then rerun CI.
+- **Notifications:** GitHub emails issue activity to you by default. A
+  Telegram, webhook or similar notification would go in the report job with a
+  repository secret. None is configured.
+
+## Known limitations
+
+- **No live upstream integration yet.** Upstream has published no release since
+  the fork, so integration was tested with local fixtures and labelled
+  simulations only.
+- **Cross-repository tests are manual.** An agent candidate's hub e2e must be
+  dispatched by hand (one click).
+- **Workflow and conflict cases are manual.** Upstream workflow changes and
+  merge conflicts always need you.
+- **Prereleases.** With "Also consider upstream prereleases", the run compares
+  numerically, and a prerelease sorts before its release.
+- **Release candidates.** The sync branch is the release candidate: its
+  workflow runs hold the test artifacts. It does not build release artifacts;
+  `custom-release` does that at release time.
