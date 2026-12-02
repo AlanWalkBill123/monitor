@@ -10,6 +10,7 @@ import { Field, SwitchRow } from "@/components/common"
 import { ZoneInput } from "@/components/suggest"
 import { browserOffset, browserZone, hubZoneName, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
+import { AutoRenewCard } from "@/pages/AutoRenew"
 
 // The hub's limit on each icon, which keeps both under its 64 KiB body limit.
 const ICON_BYTES = 20 * 1024
@@ -249,6 +250,7 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
           </Button>
         </div>
       </Card>
+      <AutoRenewCard />
     </div>
   )
 }

@@ -1006,6 +1006,11 @@ fn renewed(expires: NaiveDate, cycle: &str, today: NaiveDate) -> Option<NaiveDat
 }
 
 fn renew_online_nodes(app: &App) -> Result<()> {
+    // Enhanced fork: an online node is not proof of a paid invoice, so the roll
+    // can be switched off. Dates then change only when an admin sets them.
+    if app.db.get("auto_renew").as_deref() == Some("off") {
+        return Ok(());
+    }
     // Each node's billing zone, the calendar its provider bills on and the one
     // `expires_in` counts by: on a UTC+8 provider's plan, `Utc` would report the
     // previous day until 08:00 while the pages already show it expired.
@@ -1373,6 +1378,30 @@ mod tests {
         let expiry = |id| app.db.node(id).unwrap().unwrap().expires_at.unwrap();
         assert!(expiry(ids[0]) > yesterday, "the online node rolls forward");
         assert_eq!(expiry(ids[1]), yesterday, "the offline one is left to lapse");
+    }
+
+    /// Enhanced fork: with `auto_renew` off an online node keeps its lapsed date,
+    /// and nothing is announced; unset and "on" keep upstream's roll.
+    #[test]
+    fn auto_renew_off_leaves_an_online_node_expired() {
+        let app = app("");
+        let yesterday = (Local::now().date_naive() - chrono::Days::new(1)).to_string();
+        let id = app
+            .db
+            .create_node(
+                &db::Node { name: "up".into(), billing_cycle: "monthly".into(), ..Default::default() },
+                "up",
+            )
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        app.agents.write().unwrap().insert(id, Agent::new(1, tx));
+        let expiry = || app.db.node(id).unwrap().unwrap().expires_at.unwrap();
+        for setting in ["off", "on", ""] {
+            app.db.set_expiry(id, &yesterday).unwrap();
+            app.db.set("auto_renew", setting).unwrap();
+            renew_online_nodes(&app).unwrap();
+            assert_eq!(expiry() == yesterday, setting == "off", "auto_renew={setting:?}");
+        }
     }
 
     /// Midnight in a quarter-hour zone falls on a pass as well.

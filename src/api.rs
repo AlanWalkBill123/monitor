@@ -1720,6 +1720,9 @@ const READABLE_SETTINGS: &[&str] = &[
     "touch_icon",
     "origin_cdn_only",
     "timezone",
+    // Enhanced fork: whether online nodes past their expiry date are rolled
+    // forward. Empty or "on" is upstream's behaviour.
+    "auto_renew",
 ];
 
 // ---- the database itself ----
@@ -2549,6 +2552,9 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "admin_password" => None,
         "origin_cdn_only" if !matches!(value, "" | "on" | "off") => {
             Some("源站只允许 CDN 访问：取值是 on 或 off".into())
+        }
+        "auto_renew" if !matches!(value, "" | "on" | "off") => {
+            Some("自动顺延到期时间：取值是 on 或 off".into())
         }
         // An unchanged value passes: the whole settings card is saved at once,
         // and a stored zone the host has since lost would otherwise refuse every
@@ -4710,6 +4716,7 @@ mod tests {
             ("favicon", png.as_str(), "data:image/png;base64,aGVsbG8="),
             ("touch_icon", png.as_str(), "data:text/html;base64,aGVsbG8="),
             ("origin_cdn_only", "on", "yes"),
+            ("auto_renew", "off", "yes"),
         ] {
             assert_eq!(save(key, accepted).await.status(), StatusCode::OK, "{key}={accepted}");
             assert_eq!(save(key, refused).await.status(), StatusCode::BAD_REQUEST, "{key}={refused}");
