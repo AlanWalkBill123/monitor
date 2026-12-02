@@ -17,6 +17,12 @@ on:
 permissions:
   contents: read
 
+# Explicit bash runs steps with -o pipefail, so a failing command piped into
+# tee fails its step. The implicit default shell does not.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   binaries:
     runs-on: ubuntu-latest
@@ -25,13 +31,13 @@ jobs:
       matrix:
         target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - run: ./scripts/theme.sh
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -40,30 +46,39 @@ jobs:
       - run: npm ci && npm run build
         working-directory: web-admin
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
         with:
           targets: ${{ matrix.target }}
 
-      - run: cargo install --locked cross
+      - run: cargo install --locked cross --version 0.2.5
       - run: cross build --release --locked --target ${{ matrix.target }}
       - run: cp "target/${{ matrix.target }}/release/monitor-hub" "monitor-hub-${{ matrix.target }}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hub-${{ matrix.target }}
           path: monitor-hub-${{ matrix.target }}
           retention-days: 14
 
+  # Each platform's image is built and tested on a runner of that platform:
+  # arm64 on GitHub's native ARM runner, so the arm64 image is started for
+  # real, not emulated.
   image:
     needs: binaries
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: amd64, runner: ubuntu-latest }
+          - { platform: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: bin
           pattern: hub-*
@@ -75,17 +90,19 @@ jobs:
           cp bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub-arm64
           sha256sum monitor-hub-amd64 monitor-hub-arm64 | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Both platforms, as a release publishes them, but not pushed anywhere.
-      # Then the amd64 image is loaded locally for the test.
+      # The two-platform manifest a release pushes, built here without --push.
+      # Then this runner's platform is loaded locally for the test.
       - name: Build image
         run: |
           docker buildx create --use --driver docker-container
-          docker buildx build --platform linux/amd64,linux/arm64 \
+          if [ "${{ matrix.platform }}" = amd64 ]; then
+            docker buildx build --platform linux/amd64,linux/arm64 \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" .
+          fi
+          docker buildx build --platform linux/${{ matrix.platform }} --load -t monitor-hub:test \
             --label org.opencontainers.image.revision="$GITHUB_SHA" .
-          docker buildx build --platform linux/amd64 --load -t monitor-hub:test \
-            --label org.opencontainers.image.revision="$GITHUB_SHA" .
-          docker image inspect monitor-hub:test --format 'image {{.Id}} {{.Size}} bytes, user {{.Config.User}}' |
+          docker image inspect monitor-hub:test --format 'image {{.Id}} {{.Architecture}}, user {{.Config.User}}' |
             tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Container acceptance test
+      - name: Container acceptance test (${{ matrix.platform }})
         run: scripts/custom-docker-test.sh monitor-hub:test | tee -a "$GITHUB_STEP_SUMMARY"

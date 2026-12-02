@@ -23,6 +23,9 @@ set -euo pipefail
 IMAGE=$1
 OFFICIAL=${2:-ghcr.io/monitor-probe/monitor:1.6.0}
 AGENT_RELEASE=https://github.com/monitor-probe/agent/releases/download/v1.3.0
+# The runner's own architecture: x86_64, or aarch64 on an arm64 runner.
+ARCH=$(uname -m)
+ASSET=monitor-agent-$ARCH-unknown-linux-musl
 PORT=${PORT:-28080}
 URL=http://127.0.0.1:$PORT
 PROJECT=monitor-custom-test
@@ -95,10 +98,9 @@ online() { node legacy | jq -e '.online' >/dev/null; }
 day() { TZ=Asia/Shanghai date -d "$1 days" +%F; }
 
 # ---- the official agent, checked against its release's own checksums ----
-curl -fsSL -o "$W/monitor-agent" "$AGENT_RELEASE/monitor-agent-x86_64-unknown-linux-musl"
+curl -fsSL -o "$W/monitor-agent" "$AGENT_RELEASE/$ASSET"
 curl -fsSL -o "$W/sha256sums.txt" "$AGENT_RELEASE/sha256sums.txt"
-(cd "$W" && grep ' monitor-agent-x86_64-unknown-linux-musl$' sha256sums.txt |
-	sed 's/monitor-agent-x86_64-unknown-linux-musl/monitor-agent/' | sha256sum -c --quiet) ||
+(cd "$W" && grep " $ASSET\$" sha256sums.txt | sed "s/$ASSET/monitor-agent/" | sha256sum -c --quiet) ||
 	fail "official agent checksum"
 chmod +x "$W/monitor-agent"
 AGENT_SHA=$(sha256sum "$W/monitor-agent" | cut -d' ' -f1)
@@ -175,9 +177,9 @@ pass "auto_renew stored and validated, toggling keeps dates, renewal writes thro
 
 # Linux install path and the signature-verified relay, untouched.
 curl -fsS "$URL/install.sh" | grep -q monitor-agent || fail "install.sh"
-curl -fsS -o "$W/relayed" "$URL/agent/x86_64" || fail "agent relay"
+curl -fsS -o "$W/relayed" "$URL/agent/$ARCH" || fail "agent relay"
 [ "$(sha256sum "$W/relayed" | cut -d' ' -f1)" = "$AGENT_SHA" ] || fail "relayed agent differs from the signed release"
-pass "install.sh served; /agent/x86_64 relays the signed official agent byte for byte"
+pass "install.sh served; /agent/$ARCH relays the signed official agent byte for byte"
 
 # ---- 4. restart ----
 compose "$IMAGE" restart >/dev/null
@@ -205,4 +207,4 @@ login
 wait_for "the agent after restore" online
 pass "rollback from backup: official image on the restored pre-upgrade volume"
 
-echo "all container checks passed for $IMAGE"
+echo "all container checks passed for $IMAGE on $ARCH"
