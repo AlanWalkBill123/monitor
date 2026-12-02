@@ -1,0 +1,6 @@
+# The official upstream release custom integrates. Updated only by merging a
+# sync/ branch (scripts/custom-upstream-sync.sh writes it); see
+# custom/MAINTENANCE.md.
+repo=monitor-probe/monitor
+tag=v1.6.0
+commit=c08d61fa46315cae33711016bbed194c213ba8f9
