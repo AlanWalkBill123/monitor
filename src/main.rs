@@ -32,6 +32,8 @@ mod frontend;
 mod notify;
 mod recurring;
 mod zone;
+// Enhanced fork: one-command Windows installation.
+mod windows_install;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -762,6 +764,9 @@ fn router(app: Shared) -> Router {
                 .route("/api/agent/register", post(api::agent_register))
                 .route("/install.sh", get(install_script))
                 .route("/agent/{arch}", get(agent_binary))
+                // Enhanced fork: the Windows installer and the bundled agent.
+                .route("/install.ps1", get(windows_install::install_script))
+                .route("/agent/windows/x86_64", get(windows_install::agent_binary))
                 .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
                 .with_state(app.clone()),
         )

@@ -2102,6 +2102,8 @@ pub async fn versions(_: Admin, State(app): State<Shared>) -> Json<Value> {
         // github.com is a supported deployment, not a fault to report.
         "hub_latest": latest.hub,
         "agent_latest": latest.agent,
+        // Enhanced fork: the Windows agent this hub bundles, null without one.
+        "windows_agent": crate::windows_install::version_info(),
         // Whether the navigation marks an update. It governs the mark alone: the
         // lookup runs either way, so the update page still answers when opened.
         "notice": app.db.get("update_notice").as_deref() != Some("off"),

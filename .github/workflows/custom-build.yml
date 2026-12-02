@@ -36,6 +36,10 @@ jobs:
           persist-credentials: false
 
       - run: ./scripts/theme.sh
+      # The Windows agent windows-agent.pin names, verified against its hash
+      # (nothing without a pin). On the runner, as theme.sh, because the cross
+      # container need not carry curl.
+      - run: ./scripts/windows-agent.sh
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

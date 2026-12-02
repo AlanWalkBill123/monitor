@@ -11,7 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+// Enhanced fork: the bundled Windows agent.
+#[path = "custom/build_windows_agent.rs"]
+mod windows_agent;
+
 fn main() {
+    windows_agent::main();
     // Cargo reruns this only when one of these changes. The stamp is listed as
     // well, so deleting `target/theme` triggers a refetch rather than a later
     // failure inside rust-embed.
