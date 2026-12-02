@@ -27,7 +27,8 @@ defaults:
     shell: bash
 
 concurrency:
-  group: custom-windows-e2e-${{ github.ref }}
+  # Per agent under test, so a candidate test never cancels the regular run.
+  group: custom-windows-e2e-${{ github.ref }}-${{ inputs.agent_branch }}
   cancel-in-progress: true
 
 jobs:
