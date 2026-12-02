@@ -50,6 +50,15 @@ jobs:
         run: |
           gh attestation verify target/windows-agent/monitor-agent.exe --repo AlanWalkBill123/agent \
             --signer-workflow AlanWalkBill123/agent/.github/workflows/custom-release.yml
+          # The check must be able to fail: a copy altered by one byte has no
+          # attestation and must be refused.
+          cp target/windows-agent/monitor-agent.exe "$RUNNER_TEMP/tampered.exe"
+          printf '\0' >> "$RUNNER_TEMP/tampered.exe"
+          if gh attestation verify "$RUNNER_TEMP/tampered.exe" --repo AlanWalkBill123/agent \
+               --signer-workflow AlanWalkBill123/agent/.github/workflows/custom-release.yml >/dev/null 2>&1; then
+            echo "::error::an executable without provenance passed verification"; exit 1
+          fi
+          echo "provenance verified; a tampered copy is refused"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
