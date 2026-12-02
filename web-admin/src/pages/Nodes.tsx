@@ -16,6 +16,7 @@ import { api, byName, groupsOf, inGroup, keepOrder, type Node, shortAddress, typ
 import { uninstallCommand } from "@/lib/commands"
 import { bytes, FOREVER, money, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
+import { expiryWindow, isExpired, isExpiring } from "@/lib/renewal"
 import { InstallDialog, RegisterDialog, useRegisterWindow } from "@/pages/Install"
 import { CreateNode, GroupDialog, NodeForm } from "@/pages/NodeDialogs"
 
@@ -71,19 +72,21 @@ const Addresses = memo(
 )
 
 // Quick filters over the node list, each gathering the rows already marked for
-// it: the traffic tint, and the window the expiry reminder covers plus any date
-// already past, which needs renewing all the more.
+// it: the traffic tint, and the window the expiry reminder covers. Enhanced
+// fork: a date already past is its own filter rather than part of 即将到期, by
+// the same rules as the dashboard (lib/renewal.ts).
 const ATTENTION: [key: string, label: string, test: (n: Node, warnAt: number, expiryDays: number) => boolean][] = [
   ["offline", "离线", (n) => !n.online],
   ["traffic", "流量预警", (n, warnAt) => trafficTone(n, warnAt) !== ""],
-  ["expiring", "即将到期", (n, _, days) => n.expires_in !== null && n.expires_in <= days],
+  ["expired", "已过期", (n) => isExpired(n)],
+  ["expiring", "即将到期", (n, _, days) => isExpiring(n, days)],
   ["private", "不公开", (n) => !n.public],
 ]
 
 // Traffic turns a subdued orange at the alert threshold and a subdued red once
 // the allowance is used up, so the table agrees with the alerts. With alerts
 // off, the threshold's default of 80 % still marks a node running short.
-function trafficTone(n: Node, warnAt: number) {
+export function trafficTone(n: Node, warnAt: number) {
   if (n.traffic_limit <= 0) return ""
   if (n.month_used >= n.traffic_limit) return "text-over"
   return n.month_used * 100 >= n.traffic_limit * warnAt ? "text-near" : ""
@@ -227,7 +230,7 @@ const NodeRow = memo(
 export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refresh: () => void; site: string; refusal: string }) {
   const settings = useSettings(true).s
   const warnAt = Number(settings?.notify_traffic) || 80
-  const expiryDays = Number(settings?.notify_expiry) || 7
+  const expiryDays = expiryWindow(settings?.notify_expiry)
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
   const [installing, setInstalling] = useState<Node | null>(null)
