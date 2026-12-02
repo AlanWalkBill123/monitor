@@ -55,6 +55,8 @@ jobs:
       - run: cargo test
 
       - run: shellcheck -S warning install.sh install-hub.sh scripts/*.sh
+      # The upstream sync logic, against throwaway local repositories.
+      - run: scripts/custom-upstream-sync.test.sh
 
       # This hub against the latest official Linux agent release: the field
       # contract the fork must keep.
