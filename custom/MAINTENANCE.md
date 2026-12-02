@@ -271,3 +271,36 @@ Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
 - **Release candidates.** The sync branch is the release candidate: its
   workflow runs hold the test artifacts. It does not build release artifacts;
   `custom-release` does that at release time.
+
+## Verification record (Phase 6, 2026-12-02)
+
+**Live** means against the real upstream repositories. **Simulated** means a
+temporary `test/upstream-sim-*` branch of the fork stood in for an upstream
+release (no tags, nothing published); those branches have since been deleted.
+**Fixture** means `scripts/custom-upstream-sync.test.sh`, local throwaway
+repositories, also run in custom-ci.
+
+| Scenario | How | Result |
+|---|---|---|
+| No update | live, both forks | "up to date" in about 15 s; nothing created |
+| Duplicate simultaneous requests | live, both forks | serialised by the concurrency group; both "up to date" |
+| Hub upstream change, clean, version 1.6.1 | simulated ([run](https://github.com/AlanWalkBill123/monitor/actions/runs/46933074610)) | integrated; custom-ci, custom-build (amd64 and arm64), custom-windows-e2e passed on the exact candidate; status "ready" |
+| Agent upstream change, version 1.3.0 → 1.3.1 | simulated ([run](https://github.com/AlanWalkBill123/agent/actions/runs/46933076682)) | integrated; Windows revision reset (reports 1.3.1.1); Linux and Windows CI passed |
+| Agent candidate against a real hub | simulated ([run](https://github.com/AlanWalkBill123/monitor/actions/runs/46933387023)) | the hub's Windows e2e with agent 1.3.1.1 from the sync branch passed |
+| Merge conflict | simulated ([run](https://github.com/AlanWalkBill123/monitor/actions/runs/46933795734)) and fixture | `web-admin/src/pages/Nodes.tsx` listed; nothing pushed; status failure; run red |
+| Upstream workflow change | simulated ([run](https://github.com/AlanWalkBill123/monitor/actions/runs/46933836848)) and fixture | stopped for review; nothing pushed |
+| Failed compatibility test | simulated ([run](https://github.com/AlanWalkBill123/monitor/actions/runs/46933939629)) | custom-ci failed (only the injected test); reported with run links; status failure |
+| Same attempt again (same custom head) | simulated | stopped in detect; no repeat |
+| Same integrated release again | simulated | "in progress"; nothing created |
+| custom moving mid-run | fixture | stale candidate not pushed; next run rebuilds and lists the superseded branch |
+| Moved upstream tag, releases API failure | fixture | run fails; never reported as "no update" |
+| Drafts, prereleases, numeric versions (1.10 > 1.9) | fixture | correct |
+| Release version guard (next N, reuse, gaps, downgrade, new baseline) | local, bash | correct |
+| Missing or invalid Windows agent provenance | live in every custom-build with a pin | a one-byte-altered copy fails `gh attestation verify` |
+| Anything published | checked after all of the above | no tag, release or image added |
+
+Problems found by these tests and fixed before completion:
+- Issues are disabled on forks, so reporting moved to commit statuses.
+- GitHub's filtered run listings lag behind, so runs are now matched from the
+  unfiltered list.
+- A single downloaded artifact is extracted flat.
