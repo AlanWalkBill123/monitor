@@ -9,12 +9,16 @@ on:
     branches: [custom, "feat/**", "fix/**", "sync/**"]
     paths-ignore: ["**.md", "LICENSE"]
   workflow_dispatch:
+  # custom-release.yml runs these checks again on the commit it publishes.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: custom-ci-${{ github.ref }}
+  # Per caller: a run called by custom-release must not cancel, or be
+  # cancelled by, a push run on the same branch.
+  group: custom-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

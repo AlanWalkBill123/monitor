@@ -1,0 +1,91 @@
+# Enhanced fork: builds the release binaries and the container image exactly as
+# a release would, then runs the container acceptance test against the image.
+# Nothing is published: the token is read-only, there is no registry login,
+# and the multi-platform image is built without --push.
+#
+# custom-release.yml calls this workflow and publishes the binaries it
+# uploads, so what was tested is what ships.
+name: custom-build
+
+on:
+  push:
+    branches: [custom]
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: ./scripts/theme.sh
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web-admin/package-lock.json
+
+      - run: npm ci && npm run build
+        working-directory: web-admin
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - run: cargo install --locked cross
+      - run: cross build --release --locked --target ${{ matrix.target }}
+      - run: cp "target/${{ matrix.target }}/release/monitor-hub" "monitor-hub-${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hub-${{ matrix.target }}
+          path: monitor-hub-${{ matrix.target }}
+          retention-days: 14
+
+  image:
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: bin
+          pattern: hub-*
+          merge-multiple: true
+
+      - name: Binaries
+        run: |
+          cp bin/monitor-hub-x86_64-unknown-linux-musl monitor-hub-amd64
+          cp bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub-arm64
+          sha256sum monitor-hub-amd64 monitor-hub-arm64 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Both platforms, as a release publishes them, but not pushed anywhere.
+      # Then the amd64 image is loaded locally for the test.
+      - name: Build image
+        run: |
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" .
+          docker buildx build --platform linux/amd64 --load -t monitor-hub:test \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" .
+          docker image inspect monitor-hub:test --format 'image {{.Id}} {{.Size}} bytes, user {{.Config.User}}' |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Container acceptance test
+        run: scripts/custom-docker-test.sh monitor-hub:test | tee -a "$GITHUB_STEP_SUMMARY"

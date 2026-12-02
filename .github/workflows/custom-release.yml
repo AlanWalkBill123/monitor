@@ -1,0 +1,144 @@
+# Enhanced fork: publishes one hub release. The safeguards:
+# - Manual only. It has no push or tag trigger, so ordinary commits cannot
+#   publish anything.
+# - The dispatcher types the exact tag to confirm it. The tag must not already
+#   exist, and the run must come from the `custom` branch.
+# - The full CI (custom-ci.yml) and the image build with its container test
+#   (custom-build.yml) must pass in this same run.
+# - The publishing job runs in the protected `release` environment, which
+#   waits for the owner's approval.
+# - Only that job may write (contents, packages). Everything before it is
+#   read-only.
+#
+# Names, for Cargo version X.Y.Z and fork release N:
+#   Git tag + GitHub release   custom-vX.Y.Z.N   (never `v*`: the inherited
+#                                                release.yml listens for that)
+#   Image                      ghcr.io/<owner>/monitor:vX.Y.Z-custom.N
+# No `latest` tag is pushed. A deployment names the version it runs.
+name: custom-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Fork release number N (1, 2, ...) on top of the Cargo.toml version"
+        required: true
+      confirm:
+        description: "Type the tag that will be published, e.g. custom-v1.6.0.1"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-release
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.names.outputs.tag }}
+      image: ${{ steps.names.outputs.image }}
+      version: ${{ steps.names.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: names
+        # Inputs reach the shell as environment variables, never as
+        # interpolated script text.
+        env:
+          RELEASE: ${{ inputs.release }}
+          CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = refs/heads/custom ] || { echo "::error::release only from custom, not $GITHUB_REF"; exit 1; }
+          [[ "$RELEASE" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "::error::release number must be a positive integer"; exit 1; }
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected Cargo version $V"; exit 1; }
+          TAG="custom-v$V.$RELEASE"
+          [ "$CONFIRM" = "$TAG" ] || { echo "::error::confirmation '$CONFIRM' does not match $TAG"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG already exists; releases are never replaced"; exit 1
+          fi
+          OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          {
+            echo "tag=$TAG"
+            echo "version=$V-custom.$RELEASE"
+            echo "image=ghcr.io/$OWNER/monitor:v$V-custom.$RELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Will publish $TAG and ghcr.io/$OWNER/monitor:v$V-custom.$RELEASE from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  ci:
+    needs: guard
+    uses: ./.github/workflows/custom-ci.yml
+
+  build:
+    needs: guard
+    uses: ./.github/workflows/custom-build.yml
+
+  publish:
+    needs: [guard, ci, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Protected: required reviewer, deployments from `custom` only.
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+    env:
+      TAG: ${{ needs.guard.outputs.tag }}
+      IMAGE: ${{ needs.guard.outputs.image }}
+      VERSION: ${{ needs.guard.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The binaries custom-build.yml built and tested earlier in this run.
+      - uses: actions/download-artifact@v8
+        with:
+          path: bin
+          pattern: hub-*
+          merge-multiple: true
+
+      - name: Push image
+        run: |
+          set -eu
+          cp bin/monitor-hub-x86_64-unknown-linux-musl monitor-hub-amd64
+          cp bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub-arm64
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "::error::$IMAGE already exists; images are never replaced"; exit 1
+          fi
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform linux/amd64,linux/arm64 --push -t "$IMAGE" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --metadata-file meta.json .
+          DIGEST=$(jq -r '."containerimage.digest"' meta.json)
+          echo "DIGEST=$DIGEST" >> "$GITHUB_ENV"
+          echo "$IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      # The GitHub release creates the tag at the tested commit. A tag pushed
+      # by GITHUB_TOKEN triggers no workflow, and `custom-v*` does not match the
+      # inherited `v*` trigger either way.
+      - name: GitHub release
+        run: |
+          set -eu
+          (cd bin && sha256sum monitor-hub-* > sha256sums.txt)
+          cat > notes.md <<EOF
+          Enhanced Monitor Hub $VERSION, based on upstream v${VERSION%-custom.*}.
+
+          - Commit: $GITHUB_SHA
+          - Image: \`$IMAGE\`
+          - Image digest: \`$DIGEST\`
+
+          Binaries and sha256sums.txt below are the ones the image was built from.
+          EOF
+          gh release create "$TAG" bin/monitor-hub-* bin/sha256sums.txt \
+            --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
