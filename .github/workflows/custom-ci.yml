@@ -1,0 +1,55 @@
+# Enhanced fork: the checks upstream's ci.yml runs on main, for the fork's own
+# branches. It builds and tests only. Nothing is published, and the token is
+# read-only. A separate file, so upstream changes to ci.yml merge without
+# conflict.
+name: custom-ci
+
+on:
+  push:
+    branches: [custom, "feat/**", "fix/**", "sync/**"]
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: ./scripts/theme.sh
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web-admin/package-lock.json
+
+      - run: npm ci && npm run lint && npm test && npm run build
+        working-directory: web-admin
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+      - run: shellcheck -S warning install.sh install-hub.sh scripts/*.sh
+
+      # This hub against the latest official Linux agent release: the field
+      # contract the fork must keep.
+      - run: cargo build
+      - run: |
+          curl -fsSL -o agent https://github.com/monitor-probe/agent/releases/latest/download/monitor-agent-x86_64-unknown-linux-musl
+          chmod +x agent
+      - run: scripts/e2e.sh target/debug/monitor-hub ./agent
