@@ -2,101 +2,133 @@
 // by the editor's one 保存 button, after the node itself, through
 // PUT /api/assets/{id}. Cost is never entered here: it is the 计费 page's price
 // and cycle, read live from the editor so the figures follow what is typed.
-import { useEffect, useMemo, useState } from "react"
-import { Plus, X } from "lucide-react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { Banknote, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react"
 
 import { Field, OptionRow, Segments, TEXT_BOX } from "@/components/common"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 
 import { api } from "@/lib/api"
+import { loadAsset, loadAssets, loadBook, useFx } from "@/lib/assetData"
 import {
   type Asset,
+  type Book,
   economics,
   INTENTS,
-  type Listed,
-  listedWithDefaults,
   type Intent,
+  overduePeriods,
+  type Project,
+  PROJECT_STATUS,
+  type ProjectStatus,
   PURPOSES,
+  type Rates,
   RECOVERY_CYCLES,
+  recoveryCycleLabel,
   round2,
   STATUS_LABEL,
+  today,
   UNUSED,
-  withDefaults,
 } from "@/lib/assets"
 import { money } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
+import { dueLabel, PaymentHistory, ReceiveDialog } from "@/pages/Collections"
 
-/** Every stored record as listed, by node id, with defaults filled in. */
-export async function loadAssets(): Promise<Record<number, Listed>> {
-  const { assets } = await api<{ assets: Record<string, Partial<Listed>> }>("/assets")
-  return Object.fromEntries(Object.entries(assets).map(([id, a]) => [Number(id), listedWithDefaults(a)]))
-}
-
-/** One node's whole record, free text included; the defaults when it has none. */
-export async function loadAsset(id: number): Promise<Asset> {
-  const { asset } = await api<{ asset: Partial<Asset> }>(`/assets/${id}`)
-  return withDefaults(asset)
-}
+const daysUntil = (date: string) => Math.round((Date.parse(date) - Date.parse(today())) / 86_400_000)
 
 /**
- * The record being edited, the tags in use on other nodes for suggestions, and
- * a save that sends it only when it changed. Loaded when the editor opens, not
- * when the page is first shown, so a failure to load is visible on the page
- * that needs it and never blocks saving the node.
+ * The record being edited, the node's recovery projects, the tags in use on
+ * other nodes for suggestions, and a save that sends each part only when it
+ * changed: the main record to PUT /api/assets/{id}, the projects to
+ * PUT /api/assets/{id}/recovery with the version they were read at. Loaded
+ * when the editor opens, not when the page is first shown, so a failure to
+ * load is visible on the page that needs it and never blocks saving the node.
  */
 export function useAssetDraft(id: number) {
   const [draft, setDraft] = useState<Asset | null>(null)
+  const [book, setBook] = useState<Book | null>(null)
+  const [projects, setProjects] = useState<Project[]>([])
   const [error, setError] = useState("")
   const [used, setUsed] = useState<string[]>([])
-  // The record as last loaded or saved, to tell an edit from none.
+  // Each part as last loaded or saved, to tell an edit from none.
   const [loaded, setLoaded] = useState("")
+  const [loadedProjects, setLoadedProjects] = useState("[]")
+  const { rates } = useFx()
   useEffect(() => {
-    Promise.all([loadAsset(id), loadAssets()]).then(
-      ([mine, all]) => {
+    Promise.all([loadAsset(id), loadBook(id), loadAssets()]).then(
+      ([mine, b, all]) => {
         setLoaded(JSON.stringify(mine))
         setDraft(mine)
+        setBook(b)
+        setProjects(b.projects)
+        setLoadedProjects(JSON.stringify(b.projects))
         setUsed([...new Set(Object.values(all).flatMap((a) => a.purposes))])
       },
       (e: Error) => setError(e.message),
     )
   }, [id])
-  const dirty = !!draft && JSON.stringify(draft) !== loaded
+  /** After a payment changed the book elsewhere: its projects as they now stand. */
+  const reloadBook = useCallback(() => {
+    loadBook(id).then(
+      (b) => {
+        setBook(b)
+        setProjects(b.projects)
+        setLoadedProjects(JSON.stringify(b.projects))
+      },
+      (e: Error) => setError(e.message),
+    )
+  }, [id])
+  const mainDirty = !!draft && JSON.stringify(draft) !== loaded
+  const projectsDirty = !!book && JSON.stringify(projects) !== loadedProjects
   return {
+    id,
     draft,
     setDraft,
+    book,
+    projects,
+    setProjects,
+    projectsDirty,
+    reloadBook,
+    rates,
     error,
     used,
-    dirty,
+    dirty: mainDirty || projectsDirty,
     async save() {
-      if (!draft || !dirty) return
-      // What was left blank is dropped rather than refused: a recovery switched
-      // on and off again without an amount, an empty service row.
-      const r = draft.recovery
-      const body: Asset = {
-        ...draft,
-        recovery: r && (r.enabled || r.amount > 0) ? r : null,
-        services: draft.services.filter((s) => s.name.trim() || s.note.trim()),
+      if (draft && mainDirty) {
+        // What was left blank is dropped rather than refused: an empty service row.
+        const body: Asset = { ...draft, services: draft.services.filter((s) => s.name.trim() || s.note.trim()) }
+        await api(`/assets/${id}`, { method: "PUT", body: JSON.stringify(body) })
+        setLoaded(JSON.stringify(draft))
       }
-      await api(`/assets/${id}`, { method: "PUT", body: JSON.stringify(body) })
-      setLoaded(JSON.stringify(draft))
+      if (book && projectsDirty) {
+        const r = await api<{ book: Book }>(`/assets/${id}/recovery`, {
+          method: "PUT",
+          body: JSON.stringify({ version: book.version, projects }),
+        })
+        setBook(r.book)
+        setProjects(r.book.projects)
+        setLoadedProjects(JSON.stringify(r.book.projects))
+      }
     },
   }
 }
 
+export type AssetDraft = ReturnType<typeof useAssetDraft>
+
 const fmt = (amount: number | null, currency: string) => (amount === null ? "—" : money(round2(amount), currency))
 
-export function AssetFields({ draft, setDraft, used, price, currency, cycle }: {
-  draft: Asset
-  setDraft: (a: Asset) => void
-  used: string[]
+export function AssetFields({ asset, price, currency, cycle }: {
+  asset: AssetDraft
   /** The 计费 page's values as typed. */
   price: number
   currency: string
   cycle: string
 }) {
+  const draft = asset.draft!
+  const { setDraft, used, rates } = asset
   // Unknown until the settings load, so no warning flashes for a hub that has it off.
   const settings = useSettings(true).s
   const autoRenew = settings ? settings.auto_renew !== "off" : false
@@ -119,11 +151,7 @@ export function AssetFields({ draft, setDraft, used, price, currency, cycle }: {
     setTag("")
   }
 
-  const e = economics({ price, currency: currency.toUpperCase(), billing_cycle: cycle }, draft)
-  const r = draft.recovery
-  const setRecovery = (patch: Partial<NonNullable<Asset["recovery"]>>) =>
-    set("recovery", { enabled: true, amount: 0, currency: currency.toUpperCase() || "USD", cycle: "monthly", note: "", ...r, ...patch })
-
+  const e = economics({ price, currency: currency.toUpperCase(), billing_cycle: cycle }, { ...draft, projects: asset.projects }, rates)
   return (
     <div className="space-y-5">
       <section className="space-y-2">
@@ -183,52 +211,20 @@ export function AssetFields({ draft, setDraft, used, price, currency, cycle }: {
       </section>
 
       <section className="space-y-3 rounded-lg border bg-muted/30 p-3">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-medium">预期回血</h3>
-            <p className="text-xs text-muted-foreground">出租、共享转发等预计的周期性收入，不是实际到账记录</p>
-          </div>
-          <Switch
-            aria-label="启用预期回血"
-            checked={!!r?.enabled}
-            onCheckedChange={(v) => (r || v ? setRecovery({ enabled: v }) : undefined)}
-          />
+        <div>
+          <h3 className="text-sm font-medium">回血项目</h3>
+          <p className="text-xs text-muted-foreground">出租、共享转发等周期性收入，每项单独设置金额、周期和收款日。预期金额不是到账记录；收到款后点「已收款」记录。</p>
         </div>
-        {r && (
-          <div className={`grid grid-cols-2 gap-3 sm:grid-cols-4 ${r.enabled ? "" : "opacity-60"}`}>
-            <Field label="金额">
-              <Input
-                type="number"
-                min="0"
-                step="0.01"
-                value={r.amount || ""}
-                onChange={(ev) => setRecovery({ amount: Number(ev.target.value) || 0 })}
-              />
-            </Field>
-            <Field label="货币">
-              <Input
-                maxLength={3}
-                className="uppercase"
-                spellCheck={false}
-                value={r.currency}
-                onChange={(ev) => setRecovery({ currency: ev.target.value.toUpperCase() })}
-              />
-            </Field>
-            <Field label="周期">
-              <Select value={r.cycle} onValueChange={(v) => setRecovery({ cycle: v })}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent position="popper">
-                  {RECOVERY_CYCLES.map((c) => <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="说明">
-              <Input value={r.note} maxLength={100} onChange={(ev) => setRecovery({ note: ev.target.value })} placeholder="如 出租 1 核" />
-            </Field>
-          </div>
-        )}
-        <Economy e={e} price={price} free={draft.free} onFree={(v) => set("free", v)} />
+        <Projects asset={asset} currency={currency.toUpperCase() || rates.base} />
+        <Economy e={e} rates={rates} price={price} free={draft.free} onFree={(v) => set("free", v)} />
       </section>
+
+      {asset.book && asset.book.payments.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">收款记录</h3>
+          <PaymentHistory nodeId={asset.id} book={asset.book} locked={asset.projectsDirty} onChanged={asset.reloadBook} />
+        </section>
+      )}
 
       <section className="space-y-2">
         <h3 className="text-sm font-medium">服务清单</h3>
@@ -277,14 +273,17 @@ export function AssetFields({ draft, setDraft, used, price, currency, cycle }: {
   )
 }
 
-/** The live figures: what the node costs and brings back per month, and the difference. */
-function Economy({ e, price, free, onFree }: {
+/** The live figures: what the node costs and brings back per month, and the difference, in the base currency. */
+function Economy({ e, rates, price, free, onFree }: {
   e: ReturnType<typeof economics>
+  rates: Rates
   price: number
   free: boolean
   onFree: (v: boolean) => void
 }) {
   const cost = e.cost
+  const base = rates.base
+  const original = cost.monthly !== null && cost.currency !== base ? fmt(cost.monthly, cost.currency) : null
   return (
     <div className="space-y-2 border-t pt-3 text-sm">
       {!(price > 0) && (
@@ -301,22 +300,29 @@ function Economy({ e, price, free, onFree }: {
           {cost.state === "unknown" ? <span className="text-near">未填成本</span>
             : cost.state === "once" ? "一次性"
             : cost.state === "unsupported" ? "周期无法识别"
-            : fmt(cost.monthly, cost.currency)}
+            : e.costBase === null ? <>{fmt(cost.monthly, cost.currency)} <span className="text-xs font-normal text-near">缺汇率</span></>
+            : fmt(e.costBase, base)}
+          {original && e.costBase !== null && <span className="block text-xs font-normal text-muted-foreground">{original}</span>}
         </Figure>
-        <Figure label="月均回血">{e.recovery ? fmt(e.recovery.monthly, e.recovery.currency) : "—"}</Figure>
+        <Figure label="月均预期回血">
+          {e.lines.length === 0 ? "—" : e.recoveryBase === null ? <span className="text-near">缺汇率</span> : fmt(e.recoveryBase, base)}
+          {e.lines.length > 0 && e.lines.some((l) => l.currency !== base) && (
+            <span className="block text-xs font-normal text-muted-foreground">{e.lines.map((l) => fmt(l.monthly, l.currency)).join(" + ")}</span>
+          )}
+        </Figure>
         <Figure label="每月净支出">
           {e.net === null ? "—" : e.net < 0
-            ? <span className="text-emerald-600 dark:text-emerald-400">净回血 {fmt(-e.net, cost.currency)}</span>
-            : fmt(e.net, cost.currency)}
+            ? <span className="text-emerald-600 dark:text-emerald-400">净回血 {fmt(-e.net, base)}</span>
+            : fmt(e.net, base)}
         </Figure>
         <Figure label="回血覆盖率">{e.ratio === null ? "—" : `${Math.round(e.ratio * 100)}%`}</Figure>
       </div>
-      {e.status === "mixed" && (
-        <p className="text-xs text-muted-foreground">成本是 {cost.currency}，回血是 {e.recovery!.currency}。不做汇率换算，所以不计算净支出和覆盖率。</p>
+      {e.missing.length > 0 && (
+        <p className="text-xs text-near">缺少 {e.missing.join("、")} 到 {base} 的汇率，相关金额无法换算。可在「资产管理 → 币种与汇率」里设置。</p>
       )}
       {e.status === "nocost" && <p className="text-xs text-muted-foreground">成本未知、一次性或周期无法识别，无法计算净支出。</p>}
-      {e.status !== "none" && e.status !== "mixed" && e.status !== "nocost" && (
-        <p className="text-xs text-muted-foreground">{STATUS_LABEL[e.status]}。按月折算，年付等不代表每月实际付款。</p>
+      {(e.status === "full" || e.status === "partial") && (
+        <p className="text-xs text-muted-foreground">{STATUS_LABEL[e.status]}。按月折算并换算成 {base}，年付等不代表每月实际付款；只计进行中的项目。</p>
       )}
     </div>
   )
@@ -327,6 +333,167 @@ function Figure({ label, children }: { label: string; children: React.ReactNode 
     <div>
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="font-medium">{children}</div>
+    </div>
+  )
+}
+
+// ---- recovery projects ----
+
+const CUSTOM = "__custom__"
+
+function newProject(currency: string): Project {
+  return { id: "", name: "", counterparty: "", amount: 0, currency, cycle: "monthly", due: null, anchor: null, lead: null, status: "active", notes: "" }
+}
+
+/** One compact line per project, opened to edit; a new one opens straight away. */
+function Projects({ asset, currency }: { asset: AssetDraft; currency: string }) {
+  const { projects, setProjects, book } = asset
+  const [open, setOpen] = useState<number | null>(null)
+  const [receiving, setReceiving] = useState<Project | null>(null)
+  const update = (i: number, patch: Partial<Project>) => setProjects(projects.map((p, j) => (j === i ? { ...p, ...patch } : p)))
+  const paidFor = (id: string) => book?.payments.filter((p) => p.project === id).length ?? 0
+  return (
+    <div className="space-y-2">
+      {projects.length === 0 && <p className="text-xs text-muted-foreground">还没有回血项目。</p>}
+      {projects.length > 0 && (
+        <ul className="divide-y rounded-md border bg-background">
+          {projects.map((p, i) => {
+            const expanded = open === i
+            const saved = !!p.id && !!book?.projects.some((x) => x.id === p.id && x.due === p.due && x.status === p.status)
+            const left = p.due ? daysUntil(p.due) : null
+            const due = left === null ? null : dueLabel(left)
+            const behind = p.status === "active" ? overduePeriods(p, today()) : 0
+            return (
+              <li key={p.id || `new-${i}`}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
+                  <button type="button" onClick={() => setOpen(expanded ? null : i)} className="flex min-w-0 flex-1 basis-40 items-center gap-1.5 text-left" aria-expanded={expanded}>
+                    {expanded ? <ChevronDown className="size-4 shrink-0" /> : <ChevronRight className="size-4 shrink-0" />}
+                    <span className="min-w-0 truncate">
+                      <span className="font-medium">{p.name || "未命名项目"}</span>
+                      {p.counterparty && <span className="text-muted-foreground"> · {p.counterparty}</span>}
+                    </span>
+                  </button>
+                  <span className="tnum text-muted-foreground">{p.amount > 0 ? money(p.amount, p.currency) : "—"} · {recoveryCycleLabel(p.cycle)}</span>
+                  {p.status !== "active" ? (
+                    <Badge variant="outline">{PROJECT_STATUS.find((s) => s.key === p.status)!.label}</Badge>
+                  ) : !p.due ? (
+                    <Badge variant="outline" className="text-near">需配置收款日</Badge>
+                  ) : (
+                    <span className="tnum text-xs">
+                      <span className="text-muted-foreground">{p.due} </span><span className={due!.tone}>{due!.text}</span>
+                      {behind > 1 && <span className="text-destructive"> · {behind} 期未收</span>}
+                    </span>
+                  )}
+                  {p.status !== "ended" && p.due && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!saved || asset.projectsDirty}
+                      title={!saved || asset.projectsDirty ? "先保存对回血项目的修改" : undefined}
+                      onClick={() => setReceiving(p)}
+                    >
+                      <Banknote /> 已收款
+                    </Button>
+                  )}
+                </div>
+                {expanded && (
+                  <ProjectFields
+                    p={p}
+                    payments={paidFor(p.id)}
+                    onChange={(patch) => update(i, patch)}
+                    onRemove={() => { setProjects(projects.filter((_, j) => j !== i)); setOpen(null) }}
+                  />
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {projects.length < 20 && (
+        <Button type="button" variant="outline" size="sm" onClick={() => { setProjects([...projects, newProject(currency)]); setOpen(projects.length) }}>
+          <Plus /> 添加回血项目
+        </Button>
+      )}
+      {receiving && (
+        <ReceiveDialog
+          node={{ id: asset.id, name: "本节点" }}
+          project={receiving}
+          onClose={() => setReceiving(null)}
+          onDone={asset.reloadBook}
+        />
+      )}
+    </div>
+  )
+}
+
+function ProjectFields({ p, payments, onChange, onRemove }: {
+  p: Project
+  payments: number
+  onChange: (patch: Partial<Project>) => void
+  onRemove: () => void
+}) {
+  const named = RECOVERY_CYCLES.some((c) => c.key === p.cycle)
+  const months = /^(\d+)m$/.exec(p.cycle)?.[1] ?? ""
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  return (
+    <div className="space-y-3 border-t bg-muted/20 px-3 py-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Field label="项目名称" className="col-span-2">
+          <Input value={p.name} maxLength={40} placeholder="如 出租 1 核 1G" onChange={(ev) => onChange({ name: ev.target.value })} />
+        </Field>
+        <Field label="对方昵称" className="col-span-2">
+          <Input value={p.counterparty} maxLength={40} placeholder="可选，仅自己可见" onChange={(ev) => onChange({ counterparty: ev.target.value })} />
+        </Field>
+        <Field label="金额">
+          <Input type="number" min="0" step="0.01" value={p.amount || ""} onChange={(ev) => onChange({ amount: Number(ev.target.value) || 0 })} />
+        </Field>
+        <Field label="货币">
+          <Input maxLength={3} className="uppercase" spellCheck={false} value={p.currency} onChange={(ev) => onChange({ currency: ev.target.value.toUpperCase() })} />
+        </Field>
+        <Field label="收款周期">
+          <Select value={named ? p.cycle : CUSTOM} onValueChange={(v) => onChange({ cycle: v === CUSTOM ? `${months || 2}m` : v })}>
+            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent position="popper">
+              {RECOVERY_CYCLES.map((c) => <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>)}
+              <SelectItem value={CUSTOM}>自定义月数</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        {named ? <div className="hidden sm:block" /> : (
+          <Field label="每几个月">
+            <Input type="number" min="1" max="120" value={months} onChange={(ev) => onChange({ cycle: `${Math.max(1, Math.min(120, Math.round(Number(ev.target.value) || 1)))}m` })} />
+          </Field>
+        )}
+        <Field label="下次收款日" className="col-span-2 sm:col-span-1">
+          <Input type="date" value={p.due ?? ""} onChange={(ev) => onChange({ due: ev.target.value || null })} />
+        </Field>
+        <Field label="提前提醒（天）" className="col-span-2 sm:col-span-1">
+          <Input type="number" min="0" max="90" placeholder="默认" value={p.lead ?? ""} onChange={(ev) => onChange({ lead: ev.target.value === "" ? null : Math.max(0, Math.min(90, Math.round(Number(ev.target.value)))) })} />
+        </Field>
+        <Field label="状态" className="col-span-2">
+          <Segments<ProjectStatus> label="项目状态" options={PROJECT_STATUS} value={p.status} onPick={(v) => onChange({ status: v })} />
+        </Field>
+      </div>
+      {!p.due && p.status === "active" && (
+        <p className="text-xs text-near">还没有下次收款日：不会出现在收款提醒和日历里。填写后按周期自动推算后续日期，不会自动标记已收款。</p>
+      )}
+      <Field label="项目备注" hint="仅管理员可见，最多 500 字">
+        <textarea className={`${TEXT_BOX} min-h-16 text-sm`} maxLength={500} value={p.notes} onChange={(ev) => onChange({ notes: ev.target.value })} />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        {confirmRemove ? (
+          <>
+            <span className="text-xs text-destructive">
+              {payments > 0 ? `删除项目会保留它的 ${payments} 条收款记录。不再收款时更适合改为「已结束」。` : "确定删除这个项目？"}
+            </span>
+            <Button type="button" size="sm" variant="destructive" onClick={onRemove}><Trash2 /> 删除</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmRemove(false)}><X /> 取消</Button>
+          </>
+        ) : (
+          <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setConfirmRemove(true)}><Trash2 /> 删除项目</Button>
+        )}
+      </div>
     </div>
   )
 }

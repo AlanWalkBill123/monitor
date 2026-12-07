@@ -619,9 +619,7 @@ export function NodeForm({ node, nodes, onClose, onSaved, initialTab = "basic" }
             {tab === "asset" && (
               asset.draft ? (
                 <AssetFields
-                  draft={asset.draft}
-                  setDraft={asset.setDraft}
-                  used={asset.used}
+                  asset={asset}
                   price={Math.max(0, Number(price) || 0)}
                   currency={form.currency}
                   cycle={unit === "once" ? "once" : `${length}m`}

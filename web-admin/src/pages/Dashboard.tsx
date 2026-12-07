@@ -16,6 +16,7 @@ import { bytes, cycleMonths, money, uptime } from "@/lib/format"
 import { byUrgency, dueText, expiryWindow, isExpired, isExpiring, needsRenewal, nextExpiry, staleReason, urgency, type Urgency } from "@/lib/renewal"
 import { useSettings } from "@/lib/settings"
 import { AssetOverview } from "@/pages/Assets"
+import { CollectionReminders } from "@/pages/Collections"
 import { trafficTone } from "@/pages/Nodes"
 
 const TONE: Record<Urgency, { text: string; bar: string }> = {
@@ -132,6 +133,8 @@ export function Dashboard({ nodes, refresh, go }: { nodes: Node[]; refresh: () =
           </ul>
         )}
       </Card>
+
+      <CollectionReminders nodes={nodes} go={go} />
 
       <AssetOverview nodes={nodes} days={days} go={go} />
 
