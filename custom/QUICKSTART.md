@@ -41,6 +41,12 @@ tests it. It never releases or deploys. Its outcome shows up in three places:
 **If nothing has happened for two months:** GitHub may have paused the daily
 check. Actions → custom-upstream-sync → "Enable workflow".
 
+**If a fork's Actions page shows no new runs at all**, even for a few days, GitHub
+may have switched that fork's workflows off. It does this to forks with no
+warning, and the API keeps reporting "enabled". Open the fork's Actions page
+and enable workflows. See MAINTENANCE.md → "GitHub Actions: what to know".
+Check both forks before every release.
+
 **Never:**
 - force-push
 - push `v*` tags

@@ -233,6 +233,36 @@ Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
   - Re-enable in Actions → custom-upstream-sync → Enable workflow, or with
     `gh workflow enable custom-upstream-sync.yml -R AlanWalkBill123/<repo>`.
   - Any push to the repository counts as activity.
+- **GitHub can also switch off a fork's workflows by itself, without the
+  60-day rule.** It does this to save compute on forks. It happened to the hub
+  fork between 2026-12-02 and 2026-12-07, and the owner re-enabled the
+  workflows on the Actions page. What it looked like:
+  - Nothing ran: no pushes, no schedules, no dispatches. The hub fork had no
+    run after 2026-12-02. Its daily `custom-upstream-sync` and `audit` had
+    never run on their schedule; every sync run until then was a manual
+    dispatch.
+  - The settings still said all was well. `gh api repos/<fork>/actions/permissions`
+    reported `"enabled": true`, and `gh workflow list` showed every workflow
+    `active`.
+  - Only a dispatch revealed it: `gh workflow run …` failed with
+    `HTTP 422: Actions has been disabled for this repository`.
+  - The agent fork was not affected. Each fork is switched off on its own.
+
+  **Silence is the only symptom.** A switched-off fork sends no failure email,
+  because nothing runs to fail. Check now and then, and before every release,
+  that both forks still run (or use the QUICKSTART line):
+  ```sh
+  for r in monitor agent; do
+    gh run list -R AlanWalkBill123/$r -w custom-upstream-sync -L 1 \
+      --json event,createdAt --jq ".[] | \"$r \(.event) \(.createdAt)\""
+  done
+  ```
+  Each fork should show a `schedule` run from the last day or two. If one
+  doesn't, open its Actions page and enable workflows there. GitHub shows the
+  banner and the button only on that page. Then dispatch `custom-upstream-sync`
+  once and confirm it starts. Re-enabling keeps each workflow's own state, so
+  check that the upstream `release.yml` (and `custom-wsl1-poc`) still read
+  `disabled_manually` in `gh workflow list --all`.
 - **GITHUB_TOKEN limits:**
   - Its pushes trigger no workflows (hence the explicit dispatch).
   - It cannot push `.github/workflows` changes.
