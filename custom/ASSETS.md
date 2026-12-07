@@ -1,7 +1,15 @@
-# VPS asset management (Phase 7) and the analytics roadmap (Phases 8–10)
+# VPS asset management (Phases 7 and 7.1) and the analytics roadmap (Phases 8–10)
 
-Status: Phase 7 is implemented on `feat/asset-management` and waiting for review.
-Phases 8–10 below are design only.
+Status:
+- Phase 7 was released in custom-v1.6.0.3.
+- Phase 7.1 (unified currency, recovery projects, payments, collection
+  reminders, cash-flow calendar; §12–§18) is implemented on
+  `feat/recovery-projects` and waiting for review.
+- Phases 8–10 below are design only. The future service inventory is designed
+  in `custom/INVENTORY.md`.
+
+Sections 3–7 describe Phase 7 as released. Where Phase 7.1 changed it, §12–§18
+say so.
 
 Legend:
 - **[C]** confirmed by reading this repository's source
@@ -95,9 +103,9 @@ Costs of this choice, and how they are handled:
   date. The only cost-related field is `free`, which says that `price = 0` means
   free rather than not entered.
 - **One recovery source.** A single expected recurring amount is enough for
-  Phase 7. If several are needed later, the field becomes an array of the same
-  object, and each currency is summed separately. Existing single objects are
-  read as one-element arrays, so no data migration is needed.
+  Phase 7. *Phase 7.1 replaced it with recovery projects kept in their own
+  rows (§13). The field is still read, so custom.3 records parse, but this
+  build never writes it.*
 - Strings are trimmed. Control characters are refused, except newlines in
   `notes`. Unknown fields are refused.
 
@@ -365,3 +373,306 @@ dependency was taken.
 
 None documents cost recovery, P95 or heatmaps. The three NodeSeek threads
 returned HTTP 403 to automated reading and were not reviewed.
+
+
+---
+
+# Phase 7.1: unified currency, recovery projects and collections
+
+## 12. Base currency and exchange rates
+
+### 12.1 What converts and what does not [C]
+
+- **Stored amounts never change.** Node prices, project amounts and payments
+  keep the currency they were entered in. Conversion happens in the panel
+  (`lib/assets.ts`), at display time, with the rates below.
+- **The base currency** is a setting, `asset_base`, default `CNY`. Totals,
+  table columns and sorting use it. The original amount stays beside every
+  converted one, and the per-currency totals of Phase 7 remain available as
+  「按原币种查看」.
+- **A missing rate is never 1.** `rateOf` returns `null`, and the amount is
+  left out of the total. The page then says the total is incomplete:
+  「合计不完整：缺少 HKD（1 台）…未计入，也没有按 1:1 换算」. A node whose cost
+  has no rate shows its original amount with 「缺汇率」 and sorts last.
+- **One currency on both sides needs no rate.** A node whose cost and every
+  project share a currency gets an exact coverage ratio even when that
+  currency cannot reach the base.
+
+### 12.2 Rate sources
+
+| Source | Stored as | Precedence | Shown |
+|---|---|---|---|
+| Manual | `asset_fx_manual`: `[{from, to, rate, date}]`, at most 50, one per pair, 1e-6 ≤ rate ≤ 1e6 | Wins, in either direction (the inverse is 1/rate) | 「手动 2026-12-01」 |
+| Automatic | `asset_fx_cache`: `{provider, fetched_at, rates: {code: {rate, date}}}`, every rate per euro | When no manual pair exists, crossed through the euro, dated by the older of the two rates | 「自动 2026-12-07」, and 「已过期」 after 7 days |
+
+### 12.3 Automatic rates: Frankfurter [C, checked 2026-12-07]
+
+- The current API is **v2**, at `https://api.frankfurter.dev/v2`. v1 is
+  deprecated but still served. No key, no quotas, and caching is encouraged.
+  The service blends central-bank reference rates. The ECB fixes at about 16:00
+  CET, other banks at their own times, and "latest" rolls over at midnight UTC.
+- `GET /v2/rates` returns a flat array of `{date, base, quote, rate}`, base
+  EUR. On 2026-12-07 it held 200 entries (12.6 kB), including CNY, USD, HKD,
+  EUR, JPY, GBP, SGD, TWD, KRW and RUB, plus metals and tokens.
+- **The hub sends nothing of its own.** It fetches exactly
+  `https://api.frankfurter.dev/v2/rates`: no query, so not even the currencies
+  in use. The address is a constant (`finance::SOURCE`), not a setting.
+- **Client:** HTTPS only, no redirects, 10 s connect and 15 s total timeout,
+  generic user agent `monitor-hub`, and a body capped at 512 KiB.
+- **Validation:**
+  - Every entry must have base `EUR`. One that does not refuses the whole table.
+  - Only three-letter codes are kept. A rate must be finite, above 0 and below
+    1e9. A date must be within the last 400 days and not after tomorrow.
+  - At least 10 rates, including USD, must survive.
+- **Last known good:** a failed or refused fetch leaves `asset_fx_cache` as it
+  was. It records only `{at, error}` in `asset_fx_status`, with a short Chinese
+  reason and never the far end's text. The panel shows the reason and the age
+  of the rates in use.
+- **Schedule:** fetching is **off by default** (`asset_fx_auto`).
+  - When switched on, a background check runs every 30 minutes and fetches once
+    a day has passed since the last good set, or six hours since a failure.
+  - 「立即获取」 fetches by hand, at most once every 5 minutes (429 otherwise).
+  - A hub with automatic rates off makes no outbound request.
+
+### 12.4 Financial precision
+
+- Amounts are entered and stored in cents and refused beyond two decimals.
+- Rates are stored as published, with Frankfurter's 4–6 significant figures;
+  manual ones as entered.
+- Sums are taken over unrounded converted values. Only displayed figures are
+  rounded, half-up to cents. Annual figures are monthly × 12 before rounding.
+- IEEE doubles hold cents exactly far beyond the 1e9 ceiling, so the error
+  stays below a cent per thousand items. This is a cost and recovery overview,
+  not an accounting ledger, and the docs and the page say so.
+
+### 12.5 Normalised versus cash flow
+
+| Figure | Where | Meaning |
+|---|---|---|
+| 月均总成本 / 月均预期回血 / 每月净支出 / 年化 / 覆盖率 / 潜在节省 | summary, table, overview, editor | Normalised: amount ÷ months in the cycle, in the base currency. A yearly $60 is $5 every month. |
+| 本月预计续费支出 / 本月预计收款 | calendar | Cash flow: the whole price or amount on the date it falls due |
+| 本月已收款（实际） | calendar | Payments recorded with 已收款, on their payment date |
+| 逾期未收 | calendar, reminders, table flag | Due dates before today with no confirmation, × the project amount |
+
+## 13. Recovery projects
+
+### 13.1 Storage, still without a schema change
+
+Each node now has two more `setting` rows, written together in one transaction
+by `Db::edit_node_records`:
+
+- `asset:recv:<id>` holds `{version, projects: [...]}`.
+- `asset:pay:<id>` holds `{payments: [...]}`.
+
+Why there are two rows: the asset list needs every node's projects but none of
+their payment histories. At 500 nodes with 20 projects and 200 payments each,
+parsing the histories made the list take 1.15 s. Without them it takes 0.37–0.52 s
+at that extreme, and 0.10–0.16 s for 500 nodes with 2 projects and 24 payments
+each (§18).
+
+The main record `asset:node:<id>` keeps **exactly custom.3's shape**, so a
+rollback to custom.3 reads and writes it normally (§17).
+
+### 13.2 Project
+
+```jsonc
+{
+  "id": "p_3f9c0e1a2b4d5c6e",   // issued by the hub; stable
+  "name": "出租 1 核 1G",          // 1–40 chars
+  "counterparty": "小王",          // 0–40, optional nickname
+  "amount": 30, "currency": "CNY",
+  "cycle": "monthly",            // monthly | quarterly | semiannual | yearly | <n>m (1–120)
+  "due": "2027-01-31",           // next payment due; null = 需配置
+  "anchor": 31,                  // day due dates return to; kept by the hub
+  "lead": null,                  // days of notice, 0–90; null = asset_recv_lead (default 7)
+  "status": "active",            // active | paused | ended
+  "notes": "",                   // 0–500, private
+  "last_paid": "2026-12-15"      // latest payment date; kept by the hub
+}
+```
+
+- At most 20 projects per node. Unknown fields are refused, and so is the old
+  `recovery` field on `PUT /api/assets/{id}`. A panel loaded before the
+  upgrade gets a 409 asking for a refresh, instead of its edit being stored
+  or silently lost.
+- **Expected recovery** is the sum, over **active** projects, of amount ÷
+  months. Paused and ended projects expect nothing.
+- **Removing a project keeps its payments.** Each payment carries the
+  project's name, and the history shows 「项目已删除」. The editor suggests
+  ending a project instead.
+- **Stale writes:** `PUT /api/assets/{id}/recovery` sends the `version` it
+  read. A confirmation, undo or edit elsewhere has raised it, so the save is
+  refused (409) and cannot put back a due date that has since moved.
+
+### 13.3 Due dates: month ends and leap years
+
+`stepDue(due, months, anchor)` in TS and `recovery::step` in Rust use the same
+rule: the next date falls in the month `months` later, on the anchor day, or
+on that month's last day when the month is shorter.
+- 01-31 → 02-28 → 03-31 → 04-30
+- 2028-01-31 → 2028-02-29
+- 2028-02-29 yearly → 2029-02-28 → 2032-02-29
+
+This differs on purpose from the node's `addMonths`. A renewal date clamps
+for good (01-31 → 02-28 → 03-28), as upstream renews. A collection returns
+to its agreed day. The anchor is maintained by the hub:
+- set from the first due date;
+- kept when a new due date is that day, or a shorter month's last day;
+- otherwise reset to the new date's day.
+
+## 14. Payments (已收款)
+
+### 14.1 Confirming
+
+`POST /api/assets/{id}/recovery/{pid}/payments` takes:
+
+```jsonc
+{ "request": "req-9f…", "expect_due": "2027-01-31",
+  "amount": 30, "currency": "CNY", "paid_on": "2027-01-30",
+  "period_from": "2027-01-31", "period_to": "2027-02-28",
+  "next_due": "2027-02-28", "note": "" }
+```
+
+The dialog proposes:
+- the project's amount and currency;
+- today as the payment date;
+- one interval for the settled period;
+- the next stepped date.
+
+The administrator can change any of them, for example the amount actually
+received, a different currency, or several periods paid at once.
+
+Under the writer lock, in one transaction, the hub:
+1. **Duplicate check:** if a payment with this `request` key exists, it returns
+   that payment with `repeat: true` and records nothing. The dialog makes one
+   key when it opens, so a double click, a retried request or a reload of the
+   response all land here. The button also locks itself while a request is
+   in flight.
+2. **Stale check:** `expect_due` must equal the project's due date. A second
+   tab still showing the old period gets 409 and settles nothing. In a burst
+   of 10 concurrent confirmations with different keys, exactly one succeeded
+   and nine got 409.
+3. **Validation:**
+   - The amount must be in cents and the currency three letters.
+   - `paid_on` may be no later than tomorrow in the hub's zone.
+   - The period must run forwards.
+   - **`next_due` must be after the current due date.**
+   - An ended project and one without a due date are refused.
+4. **Record and advance:** the payment is stored with `due_before`,
+   `anchor_before` and `due_after`, and the project's due date becomes
+   `next_due`.
+
+Nothing else ever moves a due date: no timer, no auto-renew, no overdue
+cleanup.
+
+### 14.2 Correcting and undoing
+
+- **Correct** (`PUT /api/assets/{id}/payments/{pay}`) changes the amount,
+  currency, date, settled period or note, and stamps `edited_at`. It never
+  touches the due date.
+- **Undo** (`DELETE /api/assets/{id}/payments/{pay}`) puts the due date and
+  anchor back only when nothing moved them since: the payment must be the
+  project's latest, and the due date must still be its `due_after`.
+  Otherwise the hub answers 409 with the reason, and the panel offers
+  「只删除记录」 (`?keep_due=true`), which removes the record and leaves the due
+  date alone. Undoing twice finds nothing (404).
+- At most 1,000 payments per node.
+
+### 14.3 Three things kept apart
+
+| | Source | Never confused with |
+|---|---|---|
+| Expected recurring recovery | active projects, normalised | money received |
+| Outstanding | stored due dates before today, plus every later step before today | expected (it is past) |
+| Received | payment records, as confirmed, in the currency received | expected (amounts and currencies can differ) |
+
+## 15. Collection reminders
+
+- **收款提醒 on 总览**, between 续费提醒 and the asset card:
+  - Lists active projects due within their lead time, plus **every overdue
+    one until it is confirmed or its date is edited**.
+  - Each row shows the node, project, counterparty, amount, due date, days
+    left or overdue, 「共 N 期未收」 when more than one period has passed,
+    and an 已收款 button.
+  - Projects without a due date are counted underneath as 需配置.
+  - Hidden entirely on a hub with no projects.
+- **Daily summary**, `recovery::digest`, called from the existing
+  `housekeeping` pass right after the expiry digest:
+  - Sent once a day from 09:00 in the hub's zone, only when a notification
+    channel is configured, and only when something is due.
+  - `asset_recv_sent` records the date, so restarts do not repeat it.
+  - Uses the existing channels (`notify::send`): Telegram and webhook, with
+    their templates and retries. Event `collection`.
+  - Overdue entries come first; at most 20 lines, then 「……另外 N 项」.
+  - Goes to the administrator's own channels only. Counterparties are never
+    contacted. No credential was added.
+  - Switch: `asset_recv_notify` (default on). Default lead time:
+    `asset_recv_lead` (0–90, default 7).
+
+## 16. Cash-flow calendar (收支日历)
+
+The Phase 7 renewal calendar now shows three kinds of entry, with a
+全部 / 续费 / 收款 switch:
+
+| Entry | Look | Action |
+|---|---|---|
+| Renewal, stored date | solid grey | 已续费 (the existing RenewDialog) |
+| Renewal, projected | dashed | — |
+| 到期不续 | dashed, struck through | — |
+| Collection, stored due date | green outline | 已收款 |
+| Collection, projected | dashed green | — (periods are settled in order) |
+| Collection overdue (any date before today) | red outline | 已收款 on the stored one |
+| Payment received | green fill, ✓ | — |
+
+Four sums, in the base currency, each naming what it could not convert:
+- 本月预计续费支出
+- 本月预计收款, with 「其中 N 笔逾期」
+- 本月已收款（实际）, from `GET /api/assets/payments?from=&to=` (at most 400 days)
+- 逾期未收, as of today across all months
+
+## 17. Migration, rollback and backups
+
+**Migration** (`recovery::migrate`) runs at startup before the listener opens,
+on every housekeeping pass, and when the asset list sees a legacy record:
+
+- For each main record that still holds `recovery`, it appends a project to the
+  node's book and rewrites the record without the field, in one transaction.
+- The new project keeps the amount, currency and cycle. Its name comes from the
+  old note (else 「回血」) and the note is kept in its notes. It is active if the
+  recovery was enabled, otherwise paused.
+- **Its due date is null (需配置)**, and no payment is created.
+- A second run finds nothing to move. This was tested by restarting, and in
+  `compat71.mjs`.
+
+**Rollback to custom.3:**
+- Main records parse unchanged.
+- custom.3 shows no recovery, ignores the `asset:recv:` and `asset:pay:` rows,
+  and never touches them.
+- A recovery entered in custom.3 becomes one more project when this build runs
+  again.
+- Settings stay in place (`asset_base`, `asset_fx_*`, `asset_recv_*`).
+- The collection digest stops while rolled back, and nothing else changes.
+
+**Rollback to official v1.6.0:** the fork rows are ignored, as with custom.3.
+
+**Backups:** the new rows are part of the file.
+- A custom.3 backup restored here migrates on start, or on the first list
+  after a live restore.
+- A backup taken here restores into custom.3 and comes back intact.
+
+**Node deletion** removes all three rows. Orphans left by an older build are
+swept.
+
+## 18. Measurements (Phase 7.1)
+
+On the 500-node Phase 7 worst-case database, with this build in release mode:
+
+| Case | `GET /api/assets` | `GET /api/assets/payments` (1 month) | One node's book |
+|---|---|---|---|
+| 2 projects and 24 payments per node | 0.10–0.17 s, 700 kB | 33 ms, 95 kB | 1 ms, 8.6 kB |
+| Every limit: 20 projects × 200 payments, all text at its maximum | 0.37–0.52 s, 4.8 MB | 0.69–0.89 s, 1.8 MB (a year queried) | 4 ms, 244 kB |
+
+- Migrating 500 legacy records took under 0.7 s at startup, including startup
+  itself.
+- The 500-node Phase 7 main records are the same worst case as §4, which
+  dominates the first row.

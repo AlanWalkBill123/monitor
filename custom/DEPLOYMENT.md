@@ -161,6 +161,40 @@ settings.
     such a row and removes it on the next asset save.
   - The usual auto-renew caveat for official images (above) still applies.
 
+- `v1.6.0-custom.3` → `v1.6.0-custom.4` (unified currency, recovery projects,
+  payments) is a drop-in image change, with the same schema (15):
+  - **On first start**, each node's Phase 7 recovery becomes one recovery
+    project. It keeps the amount, currency and cycle, and is paused if the
+    recovery was switched off.
+  - **No due date is invented.** Each migrated project shows 需配置收款日
+    until you set its next due date in the node editor (资产 → 回血项目). No
+    payment is created.
+  - The log says `moved the expected recovery of N nodes into recovery
+    projects`. A restart moves nothing again.
+  - **Base currency:** CNY by default; change it under 资产管理 → 币种与汇率设置.
+  - **Rates:** none until you add manual rates or switch on automatic ones.
+    Until then, amounts in other currencies show 缺汇率 and the totals say
+    they are incomplete. With automatic rates on, the hub fetches
+    `https://api.frankfurter.dev/v2/rates` at most once a day. The request
+    carries no data of yours. Allow that outbound HTTPS request if the host
+    restricts egress.
+  - **Daily collection summary:** sent from 09:00 through the channels already
+    configured under 通知, only when something is due. Switch it off in
+    币种与汇率设置.
+  - Reload any open panel tab after upgrading. A tab loaded from custom.3
+    that saves a node's 资产 page gets a "请刷新" message, so nothing is lost
+    or duplicated.
+- **Rolling back from custom.4 to custom.3:** change the image in place. No
+  restore is needed.
+  - custom.3 reads every node's purposes, notes and services normally, and
+    shows no recovery.
+  - The project and payment rows (`asset:recv:`, `asset:pay:`) stay untouched.
+  - A recovery entered in custom.3 meanwhile becomes an extra project when
+    custom.4 runs again.
+  - Collection reminders and summaries stop while rolled back.
+  - Rolling back to custom.2 or official v1.6.0 works the same way. The fork
+    rows are ignored there.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

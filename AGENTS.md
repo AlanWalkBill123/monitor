@@ -52,13 +52,20 @@ Only these features exist on top of upstream:
    `pages/Windows.tsx`). Windows nodes are told apart by `os` starting with
    "Windows".
 5. **Asset management (`资产管理`, `/admin/assets`).** Purposes, importance,
-   advisory renewal intention, provider, expected recurring recovery, service
-   list and private notes per node; per-currency cost and recovery totals; a
-   renewal calendar; a 资产 tab in the node editor; an overview card. Records
-   are `setting` rows `asset:node:<id>` served only by the admin routes
-   `GET /api/assets` and `PUT /api/assets/{id}` (`src/assets.rs`). They never
-   enter `NodeView`. Calculations: `web-admin/src/lib/assets.ts`. Design and
-   the Phase 8–10 roadmap: `custom/ASSETS.md`.
+   advisory renewal intention, provider, service list and private notes per
+   node (`setting` rows `asset:node:<id>`, `src/assets.rs`). Phase 7.1 added:
+   - recovery projects (`asset:recv:<id>`) and confirmed payments
+     (`asset:pay:<id>`), with 已收款, correction and undo (`src/recovery.rs`);
+   - a base currency with manual rates, and optional automatic rates fetched
+     by the hub from one fixed Frankfurter address (`src/finance.rs`);
+   - 收款提醒 on 总览, and a daily collection summary through the existing
+     notification channels;
+   - a cash-flow calendar.
+
+   Every route is admin-only, and nothing enters `NodeView`. Calculations are
+   in `web-admin/src/lib/assets.ts`, loading in `lib/assetData.ts`. Design:
+   `custom/ASSETS.md`. The future service inventory is design only:
+   `custom/INVENTORY.md`.
 
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
