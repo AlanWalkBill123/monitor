@@ -8,6 +8,7 @@ import {
   EMPTY_ASSET,
   monthEnd,
   monthTotals,
+  pendingDecision,
   recoveryOf,
   renewalsIn,
   round2,
@@ -128,6 +129,14 @@ assert.deepEqual([fresh.purposes, fresh.intent, fresh.important, fresh.recovery]
 assert.deepEqual(withDefaults({ intent: "keep" }).services, [], "a partial record gains the missing fields")
 s = summarize([node(1, 5, "monthly"), node(2, 5, "monthly")], {})
 assert.deepEqual([s.counts.unclassified, s.counts.unused], [2, 0])
+
+// ---- decisions pending before expiry ----
+assert.equal(pendingDecision({ expires_in: 3 }, asset(), 7), true, "undecided and due")
+assert.equal(pendingDecision({ expires_in: -2 }, asset({ intent: "watch" }), 7), true, "watching and overdue")
+assert.equal(pendingDecision({ expires_in: 3 }, asset({ intent: "keep" }), 7), false, "decided")
+assert.equal(pendingDecision({ expires_in: 3 }, asset({ intent: "drop" }), 7), false, "decided")
+assert.equal(pendingDecision({ expires_in: 30 }, asset(), 7), false, "not yet due")
+assert.equal(pendingDecision({ expires_in: null }, asset(), 7), false, "no date")
 
 // ---- renewal calendar ----
 assert.equal(monthEnd(2028, 2), "2028-02-29", "leap year")

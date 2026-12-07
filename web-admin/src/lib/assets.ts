@@ -9,6 +9,7 @@
 // Relative imports with extensions, so `node` can run the tests directly.
 import type { Node } from "./api.ts"
 import { addMonths, cycleMonths } from "./format.ts"
+import { needsRenewal } from "./renewal.ts"
 
 export type Intent = "undecided" | "keep" | "watch" | "drop"
 
@@ -58,6 +59,13 @@ export const INTENTS: { key: Intent; label: string }[] = [
   { key: "drop", label: "到期不续" },
 ]
 export const intentLabel = (i: Intent) => INTENTS.find((x) => x.key === i)?.label ?? i
+
+/**
+ * Due or overdue within the reminder window with no decision made yet: 未决定
+ * or 待观察. What the overview asks the administrator to settle.
+ */
+export const pendingDecision = (n: Pick<Node, "expires_in">, asset: Pick<Asset, "intent">, days: number) =>
+  needsRenewal(n, days) && (asset.intent === "undecided" || asset.intent === "watch")
 
 export const RECOVERY_CYCLES = [
   { key: "monthly", label: "每月" },

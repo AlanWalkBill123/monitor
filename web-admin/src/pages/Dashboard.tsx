@@ -15,6 +15,7 @@ import { api, type Node } from "@/lib/api"
 import { bytes, cycleMonths, money, uptime } from "@/lib/format"
 import { byUrgency, dueText, expiryWindow, isExpired, isExpiring, needsRenewal, nextExpiry, staleReason, urgency, type Urgency } from "@/lib/renewal"
 import { useSettings } from "@/lib/settings"
+import { AssetOverview } from "@/pages/Assets"
 import { trafficTone } from "@/pages/Nodes"
 
 const TONE: Record<Urgency, { text: string; bar: string }> = {
@@ -26,7 +27,7 @@ const TONE: Record<Urgency, { text: string; bar: string }> = {
 
 const NAMED: Record<number, string> = { 1: "月付", 3: "季付", 6: "半年付", 12: "年付", 24: "两年付", 36: "三年付" }
 
-function cycleLabel(cycle: string): string {
+export function cycleLabel(cycle: string): string {
   const months = cycleMonths(cycle)
   if (months === 0) return "一次性"
   if (!Number.isInteger(months)) return cycle
@@ -45,7 +46,7 @@ function Stat({ label, value, tone = "" }: { label: string; value: React.ReactNo
   )
 }
 
-export function Dashboard({ nodes, refresh }: { nodes: Node[]; refresh: () => void }) {
+export function Dashboard({ nodes, refresh, go }: { nodes: Node[]; refresh: () => void; go: (to: string) => void }) {
   const settings = useSettings(true).s
   const days = expiryWindow(settings?.notify_expiry)
   const warnAt = Number(settings?.notify_traffic) || 80
@@ -132,6 +133,8 @@ export function Dashboard({ nodes, refresh }: { nodes: Node[]; refresh: () => vo
         )}
       </Card>
 
+      <AssetOverview nodes={nodes} days={days} go={go} />
+
       <Card className="gap-0 p-0">
         <div className="flex flex-wrap items-baseline gap-x-3 border-b px-5 py-4">
           <h2 className="font-semibold">异常节点</h2>
@@ -196,7 +199,7 @@ export function Dashboard({ nodes, refresh }: { nodes: Node[]; refresh: () => vo
  * can still be overwritten. The hub has no conditional update to close that
  * window without an API change.
  */
-function RenewDialog({ seen, live, days, refresh, onClose }: {
+export function RenewDialog({ seen, live, days, refresh, onClose }: {
   seen: Node
   live: Node | undefined
   days: number
