@@ -146,6 +146,20 @@ settings.
   - Those hubs lack `/install.ps1` and the Windows update card.
   - Their update page lists Windows nodes among the Linux agents. Do not run
     the Linux command on them.
+- `v1.6.0-custom.2` → `v1.6.0-custom.3` (asset management) is also a drop-in
+  image change:
+  - The schema stays 15. Asset records are new rows in the existing `setting`
+    table (`asset:node:<id>`). Nothing migrates on upgrade, and every node
+    starts as 未分类 / 未决定 with no recovery.
+  - Back up first as usual. From custom.3 on, the backup also holds the asset
+    records: purposes, recovery amounts, notes and service lists.
+- **Rolling back from custom.3 to custom.2 or to official v1.6.0:** change the
+  image in place. No restore is needed for the asset data.
+  - The asset rows stay in `setting`, unread.
+  - Nodes deleted while rolled back leave their record behind. Ids are never
+    reissued, so no other node picks it up. When custom.3 is back, it ignores
+    such a row and removes it on the next asset save.
+  - The usual auto-renew caveat for official images (above) still applies.
 
 ## Image visibility (first release only)
 
