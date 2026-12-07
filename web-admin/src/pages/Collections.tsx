@@ -33,7 +33,8 @@ import {
   round2,
   today,
 } from "@/lib/assets"
-import { money } from "@/lib/format"
+import { money, utcOffset } from "@/lib/format"
+import { useSettings } from "@/lib/settings"
 
 const fmt = (amount: number, currency: string) => money(round2(amount), currency)
 
@@ -411,6 +412,8 @@ export function FxDialog({ fx, currencies, onClose, onSaved }: {
   onSaved: () => void
 }) {
   const [c, setC] = useState<FxConfig>(fx.config)
+  const settings = useSettings(true).s
+  const zone = settings ? `${settings.timezone ? String(settings.timezone) : "hub 所在机器的系统时区"}，当前 ${utcOffset(Number(settings.timezone_offset ?? 0))}` : "hub 时区"
   const [busy, setBusy] = useState(false)
   const [fetching, setFetching] = useState(false)
   const set = <K extends keyof FxConfig>(k: K, v: FxConfig[K]) => setC({ ...c, [k]: v })
@@ -521,7 +524,7 @@ export function FxDialog({ fx, currencies, onClose, onSaved }: {
             </Field>
             <SwitchRow
               label="每日收款汇总通知"
-              hint="每天 9 点后通过「通知」里已配置的渠道发给管理员一次，列出逾期和即将到期的收款；不会发给对方"
+              hint={`按 hub 时区（「设置 → 时区」：${zone}）每天 9 点后通过「通知」里已配置的渠道发给管理员一次，列出逾期和即将到期的收款，逾期天数也按这个时区算；不会发给对方`}
               checked={c.notify}
               onChange={(v) => set("notify", v)}
             />

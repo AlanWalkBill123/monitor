@@ -1052,6 +1052,100 @@ mod tests {
         assert_eq!(book.projects[0].due.as_deref(), Some("2027-02-28"));
     }
 
+    /// At the limit a confirmation is refused with the reason; nothing is
+    /// dropped to make room, and correcting or undoing still works.
+    #[test]
+    fn a_full_history_refuses_new_payments_and_keeps_every_record() {
+        let mut book = Book { projects: vec![project("p1", Some("2027-01-31"))], ..Default::default() };
+        book.payments = (0..MAX_PAYMENTS)
+            .map(|i| Payment {
+                id: format!("pay_{i}"),
+                project: "p1".into(),
+                request: format!("req-old-{i:05}"),
+                ..Default::default()
+            })
+            .collect();
+        let before = book.clone();
+        let refused = confirm(
+            &mut book,
+            "p1",
+            confirming("req-at-limit", "2027-01-31", "2027-02-28"),
+            d("2027-02-01"),
+            1,
+        );
+        assert!(matches!(&refused, Err(Refusal::Invalid(m)) if m.contains("上限")), "{refused:?}");
+        assert_eq!(book, before, "nothing recorded, nothing removed, due date unchanged");
+        // A repeat of a recorded request is still recognised at the limit.
+        let (again, repeat) =
+            confirm(&mut book, "p1", confirming("req-old-00000", "x", "x"), d("2027-02-01"), 2).unwrap();
+        assert!(repeat && again.id == "pay_0");
+        // Removing one makes room; the rest stay.
+        undo(&mut book, "pay_5", true).unwrap();
+        assert_eq!(book.payments.len(), MAX_PAYMENTS - 1);
+        assert!(confirm(
+            &mut book,
+            "p1",
+            confirming("req-after-01", "2027-01-31", "2027-02-28"),
+            d("2027-02-01"),
+            3
+        )
+        .is_ok());
+        assert_eq!(book.payments.len(), MAX_PAYMENTS);
+        assert_eq!(book.payments[0].id, "pay_0", "the oldest record is still there");
+    }
+
+    /// The daily summary is dated in the hub's zone (设置 → 时区), not the
+    /// host's: 09:00 there, and "today" for due and overdue there too.
+    #[test]
+    fn the_summary_follows_the_hub_time_zone() {
+        use crate::db::{Db, Node};
+        let app = App::for_test(Db::open(":memory:").unwrap());
+        let id = app.db.create_node(&Node { name: "hk".into(), ..Default::default() }, "t").unwrap();
+        app.db
+            .set(
+                &format!("{PREFIX}{id}"),
+                &json!({"version": 1, "projects": [project("p1", Some("2027-03-02"))]}).to_string(),
+            )
+            .unwrap();
+        app.db.set("notify_webhook_url", "http://127.0.0.1:9/").unwrap();
+        app.db.set("timezone", "Asia/Shanghai").unwrap();
+        // 2027-03-02 00:30 UTC is 08:30 in Shanghai: not yet.
+        assert!(digest(&app, Utc.with_ymd_and_hms(2027, 3, 2, 0, 30, 0).unwrap()).unwrap().is_none());
+        // 01:00 UTC is 09:00 in Shanghai, while UTC itself is still 01:00.
+        let note = digest(&app, Utc.with_ymd_and_hms(2027, 3, 2, 1, 0, 0).unwrap()).unwrap().unwrap();
+        assert!(note.message.contains("2027-03-02 今天"), "{}", note.message);
+        assert_eq!(app.db.get(SENT_KEY).as_deref(), Some("2027-03-02"), "the day sent is Shanghai's");
+        // 16:30 UTC is already 03-03 00:30 in Shanghai: a new day, before nine.
+        assert!(digest(&app, Utc.with_ymd_and_hms(2027, 3, 2, 16, 30, 0).unwrap()).unwrap().is_none());
+        let note = digest(&app, Utc.with_ymd_and_hms(2027, 3, 3, 1, 0, 0).unwrap()).unwrap().unwrap();
+        assert!(note.message.contains("已逾期 1 天"), "{}", note.message);
+    }
+
+    /// The summary goes only where every other alert goes: the channels the
+    /// administrator configured. With none, nothing is produced and the day
+    /// is not spent.
+    #[test]
+    fn the_summary_needs_an_administrator_channel() {
+        use crate::db::{Db, Node};
+        let app = App::for_test(Db::open(":memory:").unwrap());
+        let id = app.db.create_node(&Node { name: "hk".into(), ..Default::default() }, "t").unwrap();
+        let mut p = project("p1", Some("2027-03-02"));
+        p.counterparty = "friend".into();
+        app.db.set(&format!("{PREFIX}{id}"), &json!({"version": 1, "projects": [p]}).to_string()).unwrap();
+        app.db.set("timezone", "UTC").unwrap();
+        let nine = Utc.with_ymd_and_hms(2027, 3, 2, 9, 0, 0).unwrap();
+        assert!(digest(&app, nine).unwrap().is_none());
+        assert_eq!(app.db.get(SENT_KEY), None);
+        app.db.set("notify_telegram_token", "x").unwrap();
+        app.db.set("notify_telegram_chat", "1").unwrap();
+        let note = digest(&app, nine).unwrap().unwrap();
+        assert_eq!(
+            (note.event, note.node.as_str()),
+            ("collection", ""),
+            "no recipient field beyond the channel"
+        );
+    }
+
     #[test]
     fn standing_and_lead_times() {
         let today = d("2027-02-10");
