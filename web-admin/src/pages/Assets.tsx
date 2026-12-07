@@ -40,7 +40,7 @@ import { money } from "@/lib/format"
 import { dueText, expiryWindow, isExpired, needsRenewal, urgency } from "@/lib/renewal"
 import { useSettings } from "@/lib/settings"
 import { AssetCalendar } from "@/pages/AssetCalendar"
-import { FxDialog, RateStatus } from "@/pages/Collections"
+import { FxButton, FxDialog, RateStatus } from "@/pages/Collections"
 import { NodeForm } from "@/pages/NodeDialogs"
 
 export { useAssets }
@@ -329,12 +329,29 @@ export function Assets({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
   if (error && !assets) {
     return <Card className="flex-row items-center gap-2 p-5 text-sm text-destructive"><CircleAlert className="size-4" /> {error}</Card>
   }
+  // Whole record first, as for the intention: the list carries no free text.
+  async function confirmFree(r: Row) {
+    try {
+      const full = await loadAsset(r.n.id)
+      await api(`/assets/${r.n.id}`, { method: "PUT", body: JSON.stringify({ ...full, free: true }) })
+      toast.success(`${r.n.name}：已确认为免费`)
+      reload()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+
+  const rateAttention = summary.unified.missing.length > 0 || summary.unified.used.some((u) => u.rate.stale)
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-lg font-semibold">资产管理</h1>
+        <FxButton base={rates.base} attention={rateAttention} onClick={() => setFxOpen(true)} />
+      </div>
       <SummaryPanel
         summary={summary}
         rates={rates}
-        rateLine={<RateStatus fx={fx} rates={rates} used={summary.unified.used} missing={[]} onEdit={() => setFxOpen(true)} />}
+        rateLine={<RateStatus fx={fx} rates={rates} used={summary.unified.used} missing={[]} />}
         onPick={(f) => { setView("list"); setFilter(f) }}
       />
 
@@ -377,7 +394,7 @@ export function Assets({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
               <p className="px-5 py-6 text-sm text-muted-foreground">{nodes.length ? "没有符合条件的节点" : "还没有节点"}</p>
             ) : (
               <>
-                <AssetTable rows={shown} base={rates.base} days={days} autoRenew={autoRenew} onOpen={setEditing} onIntent={setIntent} />
+                <AssetTable rows={shown} base={rates.base} days={days} autoRenew={autoRenew} onOpen={setEditing} onIntent={setIntent} onFree={confirmFree} />
                 <AssetCards rows={shown} base={rates.base} days={days} autoRenew={autoRenew} onOpen={setEditing} />
               </>
             )}
@@ -419,7 +436,7 @@ function Purposes({ a }: { a: Listed }) {
 /** Why a row wants attention, each as a short badge with its reason on hover. */
 function Flags({ r, days, autoRenew }: { r: Row; days: number; autoRenew: boolean }) {
   const flags: [string, string, string][] = []
-  if (r.e.cost.state === "unknown") flags.push(["未填成本", "价格为空且未确认免费，不计入合计", "text-near"])
+  if (r.e.cost.state === "unknown") flags.push(["未填成本", "价格为 0 且未确认免费，不计入合计。如是免费机器，点「确认免费」或在节点「计费」里勾选", "text-near"])
   if (r.e.missing.length) flags.push(["缺少汇率", `没有 ${r.e.missing.join("、")} 的汇率，未计入合计，也不按 1:1 换算`, "text-near"])
   const behind = r.a.projects.filter((p) => p.status === "active" && overduePeriods(p, today()) > 0).length
   if (behind) flags.push(["收款逾期", `${behind} 个回血项目已过收款日未确认`, "text-destructive"])
@@ -466,9 +483,27 @@ function Converted({ base, value, original, currency }: { base: string; value: n
   )
 }
 
-function CostCell({ e, base }: { e: Economics; base: string }) {
+function CostCell({ e, base, onFree }: { e: Economics; base: string; onFree?: () => void }) {
   const c = e.cost
-  if (c.state === "unknown") return <span className="text-near">未填</span>
+  if (c.state === "free") {
+    return <>{fmt(0, base)}<span className="block text-xs text-muted-foreground">免费</span></>
+  }
+  if (c.state === "unknown") {
+    return (
+      <span className="inline-flex flex-col items-end gap-0.5">
+        <span className="text-near" title="价格为 0 且未确认免费，不计入合计">未填成本</span>
+        {onFree && (
+          <button
+            type="button"
+            onClick={(ev) => { ev.stopPropagation(); onFree() }}
+            className="rounded border px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            确认免费
+          </button>
+        )}
+      </span>
+    )
+  }
   if (c.state === "once") return <span className="text-muted-foreground">一次性</span>
   if (c.state === "unsupported") return <span className="text-muted-foreground">无法识别</span>
   return <Converted base={base} value={e.costBase} original={c.monthly} currency={c.currency} />
@@ -490,13 +525,14 @@ function RecoveryCell({ e, base }: { e: Economics; base: string }) {
   )
 }
 
-function AssetTable({ rows, base, days, autoRenew, onOpen, onIntent }: {
+function AssetTable({ rows, base, days, autoRenew, onOpen, onIntent, onFree }: {
   rows: Row[]
   base: string
   days: number
   autoRenew: boolean
   onOpen: (id: number) => void
   onIntent: (r: Row, intent: Intent) => void
+  onFree: (r: Row) => void
 }) {
   return (
     <div className="hidden md:block">
@@ -525,7 +561,7 @@ function AssetTable({ rows, base, days, autoRenew, onOpen, onIntent }: {
                 <div className="truncate text-xs text-muted-foreground">{[r.a.provider, r.n.group].filter(Boolean).join(" · ") || "—"}</div>
               </TableCell>
               <TableCell className="max-w-44 whitespace-normal"><Purposes a={r.a} /></TableCell>
-              <TableCell className="tnum text-right"><CostCell e={r.e} base={base} /></TableCell>
+              <TableCell className="tnum text-right"><CostCell e={r.e} base={base} onFree={() => onFree(r)} /></TableCell>
               <TableCell className="tnum text-right"><RecoveryCell e={r.e} base={base} /></TableCell>
               <TableCell className="tnum text-right"><Net value={r.e.net} currency={base} /></TableCell>
               <TableCell className="tnum text-right">{r.e.status === "full" && r.e.ratio === null ? <span className={GAIN}>免费</span> : percent(r.e.ratio)}</TableCell>

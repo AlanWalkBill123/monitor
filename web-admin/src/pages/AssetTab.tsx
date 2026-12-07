@@ -300,6 +300,7 @@ function Economy({ e, rates, price, free, onFree }: {
           {cost.state === "unknown" ? <span className="text-near">未填成本</span>
             : cost.state === "once" ? "一次性"
             : cost.state === "unsupported" ? "周期无法识别"
+            : cost.state === "free" ? <>{fmt(0, base)} <span className="text-xs font-normal text-muted-foreground">免费</span></>
             : e.costBase === null ? <>{fmt(cost.monthly, cost.currency)} <span className="text-xs font-normal text-near">缺汇率</span></>
             : fmt(e.costBase, base)}
           {original && e.costBase !== null && <span className="block text-xs font-normal text-muted-foreground">{original}</span>}
@@ -495,5 +496,42 @@ function ProjectFields({ p, payments, onChange, onRemove }: {
         )}
       </div>
     </div>
+  )
+}
+
+/**
+ * Enhanced fork: on the 计费 page, beside the price. A price of 0 is stored
+ * the same whether typed or never entered, so whether it means free is kept in
+ * the asset record's `free` flag. Typing 0 in this editor confirms it; a price
+ * above 0 typed here clears it. Opening a node never changes it: a legacy 0
+ * stays unconfirmed until someone ticks the box.
+ */
+export function FreeToggle({ asset, price }: { asset: AssetDraft; price: string }) {
+  const draft = asset.draft
+  const [initial] = useState(price)
+  const typedZero = /^\s*0+(\.0*)?\s*$/.test(price)
+  const positive = Number(price) > 0
+  const { setDraft } = asset
+  useEffect(() => {
+    if (!draft || price === initial) return
+    if (typedZero && !draft.free) setDraft({ ...draft, free: true })
+    if (positive && draft.free) setDraft({ ...draft, free: false })
+  }, [price, initial, typedZero, positive, draft, setDraft])
+  if (!draft || positive) return null
+  return (
+    <label className="col-span-2 flex cursor-pointer items-start gap-2 text-sm">
+      <input
+        type="checkbox"
+        className="mt-0.5 size-4 accent-foreground"
+        checked={draft.free}
+        onChange={(ev) => setDraft({ ...draft, free: ev.target.checked })}
+      />
+      <span>
+        <span className="block">确认免费（0 成本）</span>
+        <span className="block text-xs text-muted-foreground">
+          价格为空或 0 时，勾选后资产管理按免费计入（¥0.00）；不勾选则显示「未填成本」，不计入合计。不影响到期和续费。
+        </span>
+      </span>
+    </label>
   )
 }

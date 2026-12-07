@@ -14,7 +14,7 @@ import { api, changes, gbOf, type Node, trafficCorrection } from "@/lib/api"
 import { addMonths, clockSeconds, clockTime, cycleMonths, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
 // Enhanced fork: the 资产 page.
-import { AssetFields, useAssetDraft } from "@/pages/AssetTab"
+import { AssetFields, FreeToggle, useAssetDraft } from "@/pages/AssetTab"
 
 // Counters the panel can correct after migration or an accounting error.
 const TRAFFIC_FIELDS = [
@@ -529,6 +529,8 @@ export function NodeForm({ node, nodes, onClose, onSaved, initialTab = "basic" }
                     placeholder="免费"
                   />
                 </Field>
+                {/* Enhanced fork: whether a price of 0 is free (pages/AssetTab.tsx). */}
+                <FreeToggle asset={asset} price={price} />
                 <Field
                   label="货币"
                   hint={currencyHint(form.currency.toUpperCase())}

@@ -4,7 +4,7 @@
 // routes in src/recovery.rs and src/finance.rs, which refuse a stale or
 // repeated confirmation; nothing here marks anything paid by itself.
 import { useRef, useState } from "react"
-import { ArrowRight, Banknote, Plus, RefreshCw, Undo2, X } from "lucide-react"
+import { ArrowRight, Banknote, Plus, RefreshCw, Settings2, Undo2, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { Field, SwitchRow } from "@/components/common"
@@ -370,12 +370,11 @@ export function PaymentHistory({ nodeId, book, locked, onChanged }: {
 // ---- base currency and exchange rates ----
 
 /** What the asset page says about the rates it converted with. */
-export function RateStatus({ fx, rates, used, missing, onEdit }: {
+export function RateStatus({ fx, rates, used, missing }: {
   fx: FxState | null
   rates: Rates
   used: { currency: string; rate: Rate }[]
   missing: { currency: string; nodes: number }[]
-  onEdit: () => void
 }) {
   const stale = used.filter((u) => u.rate.stale)
   return (
@@ -394,7 +393,6 @@ export function RateStatus({ fx, rates, used, missing, onEdit }: {
           缺少汇率：{missing.map((m) => `${m.currency}（${m.nodes} 台）`).join("、")}，未计入合计
         </Badge>
       )}
-      <button type="button" onClick={onEdit} className="underline-offset-2 hover:text-foreground hover:underline">币种与汇率设置</button>
     </div>
   )
 }
@@ -536,5 +534,19 @@ export function FxDialog({ fx, currencies, onClose, onSaved }: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/**
+ * The asset page's settings button: base currency and rates, with an amber dot
+ * while a rate is missing or stale, so the warning and the place to fix it
+ * sit together.
+ */
+export function FxButton({ base, attention, onClick }: { base: string; attention: boolean; onClick: () => void }) {
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={onClick} className="relative" aria-label={`币种与汇率设置，基准货币 ${base}${attention ? "，有汇率缺失或已过期" : ""}`}>
+      <Settings2 /> 币种与汇率 <span className="tnum text-muted-foreground">· {base}</span>
+      {attention && <span className="absolute -top-1 -right-1 size-2.5 rounded-full bg-near ring-2 ring-background" aria-hidden />}
+    </Button>
   )
 }

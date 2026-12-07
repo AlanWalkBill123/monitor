@@ -77,6 +77,21 @@ assert.deepEqual(costOf(node(1, 0, "monthly"), asset({ free: true })), { state: 
 assert.equal(costOf(node(1, 99, "once"), EMPTY_LISTED).state, "once", "one-off costs are not recurring")
 assert.equal(costOf(node(1, 9, "weekly"), EMPTY_LISTED).state, "unsupported")
 
+// ---- confirmed free vs missing billing (Phase 8 fix B) ----
+// Free needs no recurring interval: a one-off or unreadable cycle with price 0 is still free.
+for (const cycle of ["monthly", "once", "weekly", "yearly"]) {
+  assert.deepEqual(costOf(node(1, 0, cycle), asset({ free: true })), { state: "free", currency: "USD", monthly: 0 }, cycle)
+  assert.equal(costOf(node(1, 0, cycle), EMPTY_LISTED).state, "unknown", `${cycle}: an unconfirmed 0 is never free`)
+}
+assert.equal(costOf(node(1, 5, "monthly"), asset({ free: true })).state, "recurring", "a real price wins over a stale flag")
+{
+  const s0 = summarize([node(1, 0, "monthly", "JPY"), node(2, 0, "monthly"), node(3, 5, "monthly")], { 1: asset({ free: true }) }, R)
+  assert.deepEqual([s0.counts.free, s0.counts.unknown], [1, 1])
+  assert.equal(s0.unified.counted, 2, "the free node counts as configured, even in a currency without a rate")
+  assert.equal(s0.unified.cost, 5)
+  assert.deepEqual(s0.unified.missing, [], "0 needs no rate")
+}
+
 // ---- recovery projects: each active one, per month ----
 assert.deepEqual(recoveryOf(back(9, "quarterly")), { monthly: 3, currency: "USD" })
 assert.deepEqual(recoveryOf(back(18, "semiannual")), { monthly: 3, currency: "USD" })

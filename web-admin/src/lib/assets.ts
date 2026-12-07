@@ -312,7 +312,8 @@ export function economics(node: Billed, asset: Core, r: Rates): Economics {
     if (v === null) missing.add(currency)
     return v
   }
-  const costBase = cost.monthly === null ? null : toBase(cost.monthly, cost.currency)
+  // Zero is zero in every currency: a free node needs no rate.
+  const costBase = cost.monthly === null ? null : cost.monthly === 0 ? 0 : toBase(cost.monthly, cost.currency)
   const parts = lines.map((l) => toBase(l.monthly, l.currency))
   const recoveryBase = parts.some((v) => v === null) ? null : parts.reduce<number>((s, v) => s + v!, 0)
   const base = { cost, lines, costBase, recoveryBase, recovery, missing: [...missing].sort() }
@@ -422,7 +423,7 @@ export function summarize(nodes: (Billed & Pick<Node, "id">)[], assets: Record<n
     if (e.cost.monthly === null) continue
     bucket(e.cost.currency).cost += e.cost.monthly
     for (const l of e.lines) bucket(l.currency).recovery += l.monthly
-    const costRate = note(e.cost.currency, node.id)
+    const costRate = e.cost.monthly === 0 ? { rate: 0 } : note(e.cost.currency, node.id)
     if (!costRate) continue
     u.cost += e.cost.monthly * costRate.rate
     u.counted++

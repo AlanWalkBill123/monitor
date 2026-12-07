@@ -1,8 +1,9 @@
-import { ArrowUpCircle, Bell, Database, LayoutDashboard, Palette, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
+import { ArrowUpCircle, Bell, Database, Gauge, LayoutDashboard, Palette, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, type Node, outdatedAgents } from "@/lib/api"
 import { linuxNodes, outdatedWindows } from "@/lib/windows"
+import { Analysis } from "@/pages/Analysis"
 import { Assets } from "@/pages/Assets"
 import { Dashboard } from "@/pages/Dashboard"
 import { Data } from "@/pages/Data"
@@ -22,6 +23,8 @@ const ADMIN_SECTIONS = [
   { path: "/admin/nodes", label: "节点", icon: Server },
   // Enhanced fork: cost, recovery, purpose and renewal intention.
   { path: "/admin/assets", label: "资产管理", icon: Wallet },
+  // Enhanced fork: what the stored history says about each node's use.
+  { path: "/admin/analysis", label: "资源分析", icon: Gauge },
   { path: "/admin/ping", label: "延迟", icon: Radio },
   { path: "/admin/notify", label: "通知", icon: Bell },
   { path: "/admin/data", label: "数据", icon: Database },
@@ -99,6 +102,8 @@ export function Admin({
           <Dashboard nodes={nodes} refresh={refresh} go={go} />
         ) : path === "/admin/assets" ? (
           <Assets nodes={nodes} refresh={refresh} />
+        ) : path === "/admin/analysis" ? (
+          <Analysis nodes={nodes} />
         ) : path === "/admin/ping" ? (
           <Ping nodes={nodes} />
         ) : path === "/admin/notify" ? (
