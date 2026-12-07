@@ -199,6 +199,20 @@ settings.
   - Rolling back to custom.2 or official v1.6.0 works the same way. The fork
     rows are ignored there.
 
+- `v1.6.0-custom.4` → `v1.6.0-custom.5` (资源分析, Phase 8) is a drop-in
+  image change:
+  - The schema stays 15, and nothing migrates.
+  - The new page reads the history the hub already keeps. A 90-day analysis
+    needs 数据 → 历史保留 of at least 90 days; with the default 30, the page
+    says so.
+  - Analysis settings are one new `setting` row (`analysis_config`).
+  - Nodes priced 0 are **not** reclassified. Those still shown as 未填成本 are
+    confirmed with 「确认免费」 in the asset table, or on the node's 计费 tab.
+- **Rolling back from custom.5 to custom.4:** change the image in place.
+  custom.4 ignores `analysis_config`, and reads any 免费 confirmation made in
+  custom.5, which uses the same flag custom.4 has. Earlier versions behave as
+  described above.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

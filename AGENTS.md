@@ -67,6 +67,19 @@ Only these features exist on top of upstream:
    `custom/ASSETS.md`. The future service inventory is design only:
    `custom/INVENTORY.md`.
 
+6. **Resource analysis (`资源分析`, `/admin/analysis`).** Statistics over the
+   stored `metric` and `metric_hour` rows, with nothing new collected or
+   stored:
+   - means, P95s and the stored peaks, at one resolution per range;
+   - coverage against the requested window;
+   - disk growth and network rates;
+   - a weekday × hour heatmap in the hub's zone.
+
+   Rule-based, configurable verdicts (`analysis_config`) use the Phase 7.1
+   costs (`src/analysis.rs`, `web-admin/src/lib/analysis.ts`). The routes are
+   admin-only, and the status page and its charts are unchanged. Design,
+   semantics and limits: `custom/ANALYSIS.md`.
+
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
 

@@ -1,5 +1,21 @@
 # Service inventory and security-update assistant: future phase, design only
 
+> **Direction for Phase 11, set by the owner on 2026-12-07.** Phase 11 is
+> lightweight **network exposure and listening-port monitoring**, not a full
+> software inventory. It covers listening endpoints and whether they are
+> exposed to the public:
+> - Only the existing agent's permissions and sandbox (§2–§4 below), with no
+>   Docker group, no sudo rules, no privileged helper collectors and no remote
+>   execution.
+> - Optionally, external TCP reachability checks from probe nodes the
+>   administrator selects explicitly and that are not on any allow-list.
+> - The complete endpoint inventory is never sent automatically to a third
+>   party.
+>
+> The full inventory and advisory matching described below are design context
+> for the later Phase 12 (AI-assisted security update recommendations and
+> upgrade verification). Neither agent is changed before then.
+
 Status: **design only. Nothing here is implemented, and neither agent has been
 changed.** It is a separate phase, scheduled only with the owner's approval and
 not before Phases 8–10. Phase 7's manual service list (资产 → 服务清单) stays as
