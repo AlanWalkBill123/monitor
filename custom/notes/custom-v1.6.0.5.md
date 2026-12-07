@@ -27,7 +27,8 @@ Fifth enhanced Monitor Hub release, still based on upstream **monitor-probe/moni
 - **Verdicts are transparent rules with editable thresholds:** 数据不足 / 资源偏紧 / 低利用率候选 / 资源余量充足 / 正常, each with its reasons.
   - Low CPU alone never makes a node idle. Memory and network must be low too.
   - Forwarding nodes with real traffic are explained, not flagged.
-  - Important, standby, free, cost-covered and 到期不续 nodes, and any you exclude, are never proposed for renewal review.
+  - Important, standby, free, cost-covered and 到期不续 nodes, nodes currently offline, and any you exclude, are never proposed for renewal review. Unclassified nodes are marked for human review.
+  - A recorded CPU burst far above the hourly P95 is named in the explanation.
   - Savings show the gross cost, the recovery that would be lost, and the net. Savings from 到期不续 nodes are not counted twice.
   - Everything is advisory, and nothing is changed automatically.
 
