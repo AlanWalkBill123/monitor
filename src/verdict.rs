@@ -370,7 +370,7 @@ fn enough(s: &NetStats, c: &NetConfig, min: i64) -> bool {
     s.attempts >= min && s.coverage.unwrap_or(0.0) >= c.min_coverage
 }
 
-fn worse(now: Option<f64>, before: Option<f64>, c: &NetConfig) -> bool {
+pub(crate) fn worse(now: Option<f64>, before: Option<f64>, c: &NetConfig) -> bool {
     match (now, before) {
         (Some(n), Some(b)) => n - b >= c.degrade_ms && (b <= 0.0 || (n - b) / b * 100.0 >= c.degrade_ratio),
         _ => false,

@@ -320,6 +320,8 @@ fn billing(n: &Node) -> Billing {
 }
 
 fn money(v: f64, c: &str) -> String {
+    // No "-0.00" from a sum of rounding residues.
+    let v = if v.abs() < 0.005 { 0.0 } else { v };
     let sym = match c {
         "CNY" => "¥",
         "USD" => "US$",
@@ -496,14 +498,9 @@ fn build_with(
     };
     let issues: usize = out.iter().map(|s| s.issues).sum();
     let obligations: usize = out.iter().map(|s| s.obligations).sum();
-    let mut text = String::new();
-    text.push_str(&format!("需要关注 {issues} 项，待办 {obligations} 项\n"));
-    for s in &out {
-        text.push_str(&format!("\n【{}】\n{}\n", s.title, s.lines.join("\n")));
-    }
     let link = (config(app).links && !app.site.is_empty())
         .then(|| format!("{}/admin/inspect", app.site.trim_end_matches('/')));
-    let message = clip(&text, link.as_deref());
+    let message = render(&out, issues, obligations, link.as_deref());
     Ok(Report {
         id: String::new(),
         kind: kind.into(),
@@ -519,6 +516,34 @@ fn build_with(
         delivery: Vec::new(),
         took_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// The notification text: every section present, each shortened evenly
+/// until the whole fits, so a long list cannot push the money section out.
+/// The panel keeps every line.
+fn render(out: &[Section], issues: usize, obligations: usize, link: Option<&str>) -> String {
+    let compose = |most: usize| {
+        let mut text = format!("需要关注 {issues} 项，待办 {obligations} 项\n");
+        for s in out {
+            text.push_str(&format!("\n【{}】\n", s.title));
+            for l in s.lines.iter().take(most) {
+                text.push_str(l);
+                text.push('\n');
+            }
+            if s.lines.len() > most {
+                text.push_str(&format!("……本节另有 {} 行\n", s.lines.len() - most));
+            }
+        }
+        text
+    };
+    let tail = link.map_or(0, |l| l.len() + 20);
+    for most in (2..=LISTED + 3).rev() {
+        let text = compose(most);
+        if text.trim_end().len() + tail <= MESSAGE_BYTES {
+            return clip(&text, link);
+        }
+    }
+    clip(&compose(2), link)
 }
 
 /// The message within `MESSAGE_BYTES`, cut at a line, with the link last.
@@ -552,7 +577,8 @@ fn net_section(
     }
     let w = crate::network::Window {
         days: if weekly { 7 } else { 1 },
-        hourly: weekly,
+        // Single probe results for both, as 网络分析 reads 24 hours and 7 days.
+        hourly: false,
         since: from,
         now: to,
         kept_days: 0,
@@ -595,11 +621,22 @@ fn net_section(
                 ));
             }
             if flags.contains(&"peak") {
-                what.push(format!(
-                    "高峰劣化 P50 {}→{} ms",
-                    r.off.p50.map_or("—".into(), |v| format!("{v:.0}")),
-                    r.peak.p50.map_or("—".into(), |v| format!("{v:.0}"))
-                ));
+                // The flag may come from the median, the tail or spikes:
+                // name each that moved, not a median that did not.
+                let ms = |v: Option<f64>| v.map_or("—".into(), |v| format!("{v:.0}"));
+                let mut parts = Vec::new();
+                if verdict::worse(r.peak.p50, r.off.p50, &f.nc) {
+                    parts.push(format!("P50 {}→{} ms", ms(r.off.p50), ms(r.peak.p50)));
+                }
+                if r.peak.p50_exact && verdict::worse(r.peak.p95, r.off.p95, &f.nc) {
+                    parts.push(format!("P95 {}→{} ms", ms(r.off.p95), ms(r.peak.p95)));
+                }
+                if let (Some(p), Some(o)) = (r.peak.fail_rate, r.off.fail_rate) {
+                    if p - o >= f.nc.degrade_fail_pp && r.peak.failed >= f.nc.fail_min {
+                        parts.push(format!("连接失败 {o:.1}%→{p:.1}%"));
+                    }
+                }
+                what.push(format!("高峰劣化（闲时→高峰）{}", parts.join("，")));
             }
             if flags.contains(&"volatile") {
                 what.push(match r.all.spikes.filter(|s| *s > 0) {
@@ -639,6 +676,11 @@ fn net_section(
                 .map(|(d, _)| *d)
                 .collect();
             if dates.len() >= if weekly { 2 } else { 1 } {
+                let when = if dates.len() > 3 {
+                    format!("{} 天（{} 至 {}）", dates.len(), dates[0], dates[dates.len() - 1])
+                } else {
+                    dates.join("、")
+                };
                 let nodes: std::collections::BTreeSet<&str> =
                     dates.iter().flat_map(|d| count[d].iter().copied()).collect();
                 sec.lines.push(format!(
@@ -646,7 +688,7 @@ fn net_section(
                     if flag == "peak" { "高峰劣化" } else { "变差" },
                     nodes.into_iter().collect::<Vec<_>>().join("、"),
                     t.name,
-                    dates.join("、"),
+                    when,
                     if flag == "peak" { "高峰劣化" } else { "变差" }
                 ));
             }
@@ -657,11 +699,7 @@ fn net_section(
         0,
         format!(
             "{}：稳定 {stable}，证据有限 {limited}，数据不足 {short}，有问题 {}",
-            if weekly {
-                "小时汇总（P50 为近似，无单次连接 P95）"
-            } else {
-                "单次探测结果"
-            },
+            "单次探测结果",
             problems.len()
         ),
     );
@@ -841,13 +879,15 @@ fn finance_section(
     }
     sec.lines.push(format!("未来 30 天续费支出 {}（{upcoming_n} 笔，整期价格）", money(upcoming, b)));
     let review: f64 = res.iter().filter_map(|(_, _, v, _)| v.net_saving).sum();
-    if t.dropping > 0 || review > 0.0 {
-        sec.lines.push(format!(
-            "潜在节省：已标记到期不续 {} 台每月 {}；续费评估候选每月约 {}（不重复计算）",
-            t.dropping,
-            money(t.savings, b),
-            money(review, b)
-        ));
+    let mut saving = Vec::new();
+    if t.dropping > 0 {
+        saving.push(format!("已标记到期不续 {} 台，每月 {}", t.dropping, money(t.savings, b)));
+    }
+    if review >= 0.005 {
+        saving.push(format!("续费评估候选每月约 {}（与上一项不重复）", money(review, b)));
+    }
+    if !saving.is_empty() {
+        sec.lines.push(format!("潜在节省：{}", saving.join("；")));
     }
     if !received_missing.is_empty() {
         sec.lines.push(format!(
@@ -1042,6 +1082,8 @@ pub fn step(
             }
             (Some(mut a), Reading::Breach(v)) => {
                 a.value = v.clone();
+                // The id is stable; the label follows a renamed node or probe.
+                a.label = label.clone();
                 a.ok_streak = 0;
                 if a.state == "pending" {
                     a.streak += 1;
@@ -1052,6 +1094,7 @@ pub fn step(
                 state.open.insert(id.clone(), a);
             }
             (Some(mut a), Reading::Normal) => {
+                a.label = label.clone();
                 if a.state == "pending" {
                     state.open.remove(id);
                 } else {
@@ -1141,7 +1184,10 @@ fn readings(
     let nodes = app.db.nodes()?;
     for n in &nodes {
         let mut t = Tally::default();
-        app.db.analysis_rows_until(n.id, from, now, false, |r| t.add(&r, n.mem_total, n.disk_total))?;
+        // Offline is unknown whatever the rows say: not read at all.
+        if online.contains(&n.id) {
+            app.db.analysis_rows_until(n.id, from, now, false, |r| t.add(&r, n.mem_total, n.disk_total))?;
+        }
         let s = t.finish(&w, n.mem_total);
         let known = online.contains(&n.id) && s.coverage >= 0.5;
         let read = |breach: Option<String>| match (known, breach) {
@@ -1179,14 +1225,17 @@ fn readings(
             for node in &t.nodes {
                 let (mut last, mut base) =
                     (crate::network::Slice::default(), crate::network::Slice::default());
-                let start = series.map_or(now - 86_400 - EVAL_WINDOW, |s| s.max(now - 86_400 - EVAL_WINDOW));
-                app.db.probe_rows(*node, t.id, start, now, |ts, l| {
-                    if ts >= from {
-                        last.result(ts, l)
-                    } else {
-                        base.result(ts, l)
-                    }
-                })?;
+                if online.contains(node) {
+                    let start =
+                        series.map_or(now - 86_400 - EVAL_WINDOW, |s| s.max(now - 86_400 - EVAL_WINDOW));
+                    app.db.probe_rows(*node, t.id, start, now, |ts, l| {
+                        if ts >= from {
+                            last.result(ts, l)
+                        } else {
+                            base.result(ts, l)
+                        }
+                    })?;
+                }
                 let last = last.finish_with(t.interval, EVAL_WINDOW, 60, nc.spike_ms);
                 let base = base.finish_with(t.interval, 86_400, 0, nc.spike_ms);
                 let expected = EVAL_WINDOW as f64 / t.interval as f64;
@@ -1475,7 +1524,7 @@ pub async fn overview(_: Admin, State(app): State<Shared>) -> Response {
     let offset = zone.offset(Utc::now()).local_minus_utc();
     Json(json!({
         "config": config(&app), "defaults": Config::default(), "schedule": sched(&app),
-        "zone": { "name": zone.describe(), "offset": offset }, "channels": crate::notify::configured(&app),
+        "zone": { "name": app.db.get("timezone").unwrap_or_default(), "offset": offset }, "channels": crate::notify::configured(&app),
         "reports": reports, "alerts": alerts_state(&app).open, "log": log,
     }))
     .into_response()
@@ -1745,7 +1794,8 @@ mod tests {
             billing_cycle: "monthly".into(),
             ..Default::default()
         };
-        let busy = app.db.create_node(&node("busy", 10.0, "USD"), &"a".repeat(64)).unwrap();
+        // A name that would break a naive template or JSON body: kept as data.
+        let busy = app.db.create_node(&node("busy\"{{site}}<b>", 10.0, "USD"), &"a".repeat(64)).unwrap();
         let _yen = app.db.create_node(&node("yen", 1000.0, "JPY"), &"b".repeat(64)).unwrap();
         app.db.touch_seen(busy, 0, &json!({"mem_total": 1_000, "disk_total": 10_000})).unwrap();
         app.db.set("asset_base", "USD").unwrap();
@@ -1831,7 +1881,7 @@ mod tests {
         assert_eq!(got.lock().unwrap().len(), 2, "one alert message");
         let alert = v(got.lock().unwrap().last().unwrap());
         assert_eq!(alert["event"], "anomaly");
-        assert!(alert["message"].as_str().unwrap().contains("busy CPU 持续偏高"));
+        assert!(alert["message"].as_str().unwrap().contains("busy\"{{site}}<b> CPU 持续偏高"), "{alert}");
         drop(routes);
         let restarted = crate::App::for_test(Db::open(file.to_str().unwrap()).unwrap());
         assert!(
@@ -1853,6 +1903,58 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cost of building reports and of one alert evaluation with every
+    /// node online, on a copy of a large database:
+    /// `INSPECT_BENCH_DB=<copy> cargo test --release bench_inspection -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn bench_inspection() {
+        let Ok(path) = std::env::var("INSPECT_BENCH_DB") else { return };
+        let app = crate::App::for_test(crate::db::Db::open(&path).unwrap());
+        let last: i64 = std::env::var("INSPECT_BENCH_NOW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| Utc::now().timestamp());
+        let online: std::collections::HashSet<i64> = app.db.nodes().unwrap().iter().map(|n| n.id).collect();
+        let zone = app.db.hub_zone();
+        let at = DateTime::<Utc>::from_timestamp(last, 0).unwrap();
+        let today = zone.date(at);
+        for kind in ["daily", "weekly"] {
+            let (from, to) =
+                if kind == "daily" { daily_window(&zone, today) } else { weekly_window(&zone, today) };
+            let sections: Vec<String> = if kind == "daily" {
+                DAILY_SECTIONS.map(String::from).to_vec()
+            } else {
+                WEEKLY_SECTIONS.map(String::from).to_vec()
+            };
+            for run in 0..2 {
+                let t = std::time::Instant::now();
+                let r = build_with(&app, kind, from, to, &sections, at, online.clone()).unwrap();
+                println!(
+                    "{kind} report, run {run}: {} ms, snapshot {} bytes, message {} bytes",
+                    t.elapsed().as_millis(),
+                    serde_json::to_string(&r).unwrap().len(),
+                    r.message.len()
+                );
+            }
+        }
+        let mut c = Config::default();
+        c.alerts.enabled = true;
+        app.db.set(CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+        for run in 0..2 {
+            let t = std::time::Instant::now();
+            let r = readings(&app, last, &online).unwrap();
+            println!(
+                "alert evaluation, all online, run {run}: {} ms, {} conditions",
+                t.elapsed().as_millis(),
+                r.len()
+            );
+        }
+        let t = std::time::Instant::now();
+        let r = readings(&app, last, &Default::default()).unwrap();
+        println!("alert evaluation, all offline: {} ms, {} conditions", t.elapsed().as_millis(), r.len());
     }
 
     async fn send_after(app: &std::sync::Arc<crate::App>, method: &str, path: &str) -> (StatusCode, String) {
