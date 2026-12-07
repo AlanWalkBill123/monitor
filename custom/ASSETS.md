@@ -576,7 +576,13 @@ cleanup.
   Otherwise the hub answers 409 with the reason, and the panel offers
   「只删除记录」 (`?keep_due=true`), which removes the record and leaves the due
   date alone. Undoing twice finds nothing (404).
-- At most 1,000 payments per node.
+- **At most 1,000 payments per node, and nothing is ever dropped to stay
+  under it.** At the limit, a confirmation is refused with 「这台节点的收款记录已达
+  1000 条上限」: nothing is recorded, no older record is removed, and the due date
+  does not move. A repeated request is still recognised. Correcting and undoing
+  keep working, and removing a record makes room again. That would be a monthly
+  project confirmed for 83 years. Tested in
+  `a_full_history_refuses_new_payments_and_keeps_every_record`.
 
 ### 14.3 Three things kept apart
 
@@ -598,14 +604,39 @@ cleanup.
   - Hidden entirely on a hub with no projects.
 - **Daily summary**, `recovery::digest`, called from the existing
   `housekeeping` pass right after the expiry digest:
-  - Sent once a day from 09:00 in the hub's zone, only when a notification
-    channel is configured, and only when something is due.
+  - Sent once a day from 09:00 **in the hub's time zone**, only when a
+    notification channel is configured, and only when something is due.
+    - The hub's zone is 设置 → 时区 (`timezone`). When that is unset, it is the
+      system zone of the machine the hub runs on. The Docker image ships
+      zoneinfo and sets `TZ=UTC`, so there it is UTC unless the compose file
+      overrides `TZ`.
+    - The startup log names the zone ("dates follow …"). The settings dialog
+      shows it beside the summary switch.
+    - The day the summary covers, "today", days left and days overdue are all
+      counted in that zone. `asset_recv_sent` stores that zone's date.
+    - Tested in `the_summary_follows_the_hub_time_zone`, with Asia/Shanghai
+      against UTC.
+  - **The panel** (收款提醒, the calendar, 逾期 flags) counts days from the
+    **browser's** date, as the Phase 7 calendar does. When the browser and the
+    hub are in different zones, they can differ by one day around midnight.
+    Set 设置 → 时区 to your own zone to keep them aligned.
   - `asset_recv_sent` records the date, so restarts do not repeat it.
   - Uses the existing channels (`notify::send`): Telegram and webhook, with
     their templates and retries. Event `collection`.
   - Overdue entries come first; at most 20 lines, then 「……另外 N 项」.
   - Goes to the administrator's own channels only. Counterparties are never
     contacted. No credential was added.
+    - The summary is one `notify::Note`, queued by `notify::send` and delivered
+      by `notify::deliver` to exactly the channels configured under 通知
+      (Telegram bot and chat, and/or webhook). No other address is read from
+      projects or settings.
+    - Its `node` field is empty. Names, nicknames and amounts are in the
+      message text, as node names already are in the expiry digest.
+    - Verified on 2026-12-07 with a real hub whose only channel was a local
+      webhook receiver. It received exactly two POSTs after a restart past
+      09:00 Asia/Shanghai: the existing expiry digest and one `collection`
+      summary. A further restart sent nothing, and nothing else went
+      outbound (automatic rates were off).
   - Switch: `asset_recv_notify` (default on). Default lead time:
     `asset_recv_lead` (0–90, default 7).
 

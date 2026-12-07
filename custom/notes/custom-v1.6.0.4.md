@@ -34,6 +34,8 @@ Fourth enhanced Monitor Hub release, still based on upstream **monitor-probe/mon
   - Lists upcoming and overdue collections with node, project, counterparty, amount and due date, and a one-click 已收款.
   - The lead time defaults to 7 days and can be set per project.
 - **Daily collection summary** through the notification channels already configured. It goes to you only, never to counterparties, once a day from 09:00, and only when something is due.
+  - 09:00 is in the **hub's time zone**: 设置 → 时区, or the host's system zone when unset (UTC in the Docker image unless `TZ` is set).
+  - Overdue days in the summary are counted in that zone too.
 - **收支日历 (cash-flow calendar).** Renewals, expected collections, overdue collections and confirmed payments are told apart by style. The month sums are expected renewal spend, expected collections, received, and outstanding to date. Renewal actions are unchanged.
 - **Design only, not implemented:** a future service inventory and security-update assistant (`custom/INVENTORY.md`).
 
@@ -85,5 +87,6 @@ These steps were tested on disposable databases with the released custom-v1.6.0.
 - Rates are daily reference rates, not transaction rates. A payment received in another currency is recorded as received and converted at today's rate for display, not at the rate on the day.
 - Projected collection dates step from the stored due date; settling several periods at once is done by setting the period and next due date in the dialog.
 - 已收款 from the calendar and reminders settles the stored due date; projected periods are settled in order.
-- The calendar and reminders date "today" in the browser; the daily summary uses the hub's time zone.
+- The panel (收款提醒, calendar, 逾期 flags) counts days from the browser's date, while the daily summary uses the hub's time zone. They can differ by one day around midnight when the two zones differ. Setting 设置 → 时区 to your own zone keeps them aligned.
+- A node holds at most 1,000 payment records. At the limit, new confirmations are refused with a message; existing records are never deleted to make room.
 - The overdue-collection count in the asset table covers active projects only; paused projects are never overdue.

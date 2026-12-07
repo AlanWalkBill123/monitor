@@ -178,9 +178,13 @@ settings.
     `https://api.frankfurter.dev/v2/rates` at most once a day. The request
     carries no data of yours. Allow that outbound HTTPS request if the host
     restricts egress.
-  - **Daily collection summary:** sent from 09:00 through the channels already
-    configured under 通知, only when something is due. Switch it off in
-    币种与汇率设置.
+  - **Daily collection summary:** sent from 09:00 **in the hub's time zone**
+    through the channels already configured under 通知, only when something is
+    due. Switch it off in 币种与汇率设置.
+  - The hub's zone is 设置 → 时区. When that is unset, the image uses its
+    system zone, which is UTC unless the container sets `TZ`. With it unset,
+    the summary arrives at 09:00 UTC, which is 17:00 in China.
+  - Check the zone in 设置 → 时区, or in the startup log line `dates follow …`.
   - Reload any open panel tab after upgrading. A tab loaded from custom.3
     that saves a node's 资产 page gets a "请刷新" message, so nothing is lost
     or duplicated.
