@@ -148,6 +148,12 @@ pub struct Change {
     pub at: i64,
     pub target: String,
     pub interval: i64,
+    /// Found rather than saved through this build: the probe no longer matched
+    /// its last entry, as after an edit made while rolled back to a build that
+    /// keeps no log. Its time is when the mismatch was noticed, so results
+    /// before it, which may belong to either target, are left out.
+    #[serde(default)]
+    pub detected: bool,
 }
 
 fn log(app: &App) -> BTreeMap<String, Vec<Change>> {
@@ -172,7 +178,7 @@ pub fn saved(app: &App, id: i64, before: Option<(String, i64)>, target: &str, in
     }
     let mut all = log(app);
     let entries = all.entry(id.to_string()).or_default();
-    entries.push(Change { at: Utc::now().timestamp(), target: target.to_owned(), interval });
+    entries.push(Change { at: Utc::now().timestamp(), target: target.to_owned(), interval, detected: false });
     let len = entries.len();
     if len > LOG_PER_TASK {
         entries.drain(..len - LOG_PER_TASK);
@@ -469,7 +475,9 @@ pub fn analyse(
     let hours_online = online(app, node, w.now - 2 * w.days * 86_400)?;
     let mut r = NodeResult { series_since: series, ..Default::default() };
     let (mut all, mut peak, mut off) = (Slice::default(), Slice::default(), Slice::default());
-    let mut cells: Vec<Vec<Slice>> = (0..7).map(|_| (0..24).map(|_| Slice::default()).collect()).collect();
+    // Only the per-node view draws the heatmap; the table skips the cells.
+    let mut cells: Vec<Vec<Slice>> =
+        if heat { (0..7).map(|_| (0..24).map(|_| Slice::default()).collect()).collect() } else { Vec::new() };
     let mut approx = false;
     if w.hourly {
         for h in app.db.probe_hours(node, task, from, w.now)? {
@@ -578,11 +586,43 @@ fn series_since(log: &BTreeMap<String, Vec<Change>>, task: i64) -> Option<i64> {
     log.get(&task.to_string()).and_then(|v| v.last()).map(|c| c.at)
 }
 
+/// Brings the log in line with the probes as they are: a probe whose target or
+/// interval differs from its last entry was edited by a build that keeps no
+/// log, at a time unknown, and gets an entry now. A probe never logged is left
+/// alone: its history before this build is all there is, and is disclosed as
+/// untraceable.
+fn reconcile(app: &App, tasks: &[crate::db::PingTask]) -> BTreeMap<String, Vec<Change>> {
+    let mut all = log(app);
+    let mut changed = false;
+    for t in tasks {
+        if let Some(v) = all.get_mut(&t.id.to_string()) {
+            if v.last().is_some_and(|c| c.target != t.target || c.interval != t.interval) {
+                v.push(Change {
+                    at: Utc::now().timestamp(),
+                    target: t.target.clone(),
+                    interval: t.interval,
+                    detected: true,
+                });
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        if let Err(e) = app.db.set(LOG_KEY, &serde_json::to_string(&all).expect("a log serializes")) {
+            tracing::warn!("recording a detected probe change failed: {e:#}");
+        }
+    }
+    all
+}
+
 /// `GET /api/network/targets`: every probe, its assignments, what its target
 /// says about the address family, and its recorded changes.
 pub async fn targets(_: Admin, State(app): State<Shared>) -> Response {
     let (tasks, log) = match app.db.ping_tasks() {
-        Ok(t) => (t, log(&app)),
+        Ok(t) => {
+            let log = reconcile(&app, &t);
+            (t, log)
+        }
         Err(e) => return fail(e),
     };
     let out: Vec<_> = tasks
@@ -623,7 +663,11 @@ pub async fn list(_: Admin, State(app): State<Shared>, Query(q): Query<Query1>) 
     let Ok(_permit) = crate::analysis::GATE.try_acquire() else {
         return answer(StatusCode::SERVICE_UNAVAILABLE, "分析请求太多，稍后再试");
     };
-    let (zone, c, series) = (app.db.hub_zone(), config(&app), series_since(&log(&app), task.id));
+    let (zone, c, series) = (
+        app.db.hub_zone(),
+        config(&app),
+        series_since(&reconcile(&app, std::slice::from_ref(&task)), task.id),
+    );
     let built = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let mut out = serde_json::Map::new();
         for node in &task.nodes {
@@ -662,7 +706,11 @@ pub async fn one(
     let Ok(_permit) = crate::analysis::GATE.try_acquire() else {
         return answer(StatusCode::SERVICE_UNAVAILABLE, "分析请求太多，稍后再试");
     };
-    let (zone, c, series) = (app.db.hub_zone(), config(&app), series_since(&log(&app), task.id));
+    let (zone, c, series) = (
+        app.db.hub_zone(),
+        config(&app),
+        series_since(&reconcile(&app, std::slice::from_ref(&task)), task.id),
+    );
     let built = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let (r, heat) = analyse(&app, node, task.id, task.interval, series, &w, &zone, &c, true)?;
         let offset = zone.offset(Utc::now()).local_minus_utc();
