@@ -1,25 +1,62 @@
 // Enhanced fork: the weekday × hour grid shared by 资源分析 and 网络分析.
-// One hue, light to dark (dataviz sequential blue), six bins; dark mode uses
-// its own steps so that near zero recedes toward the dark surface. An empty
-// cell is dashed, never a colour that reads as zero; a cell with thin
-// evidence carries a dotted outline.
-import { Fragment } from "react"
+// Six bins of one of four palettes, each with its own light and dark steps;
+// the choice is kept in this browser and shared by both pages. An empty cell
+// is dashed, never a colour that reads as zero; a cell with thin evidence
+// carries a dotted outline. Neither depends on colour alone.
+import { Fragment, useEffect, useState } from "react"
 
-const BINS = [
-  "bg-[#cce3fd] dark:bg-[#0e3d7e]",
-  "bg-[#9dc8f7] dark:bg-[#1757ac]",
-  "bg-[#6aabf1] dark:bg-[#2370cd]",
-  "bg-[#338ced] dark:bg-[#338ced]",
-  "bg-[#2370cd] dark:bg-[#6aabf1]",
-  "bg-[#0f4a96] dark:bg-[#b6d5f8]",
-]
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+
+import { EVENT, PALETTES, savePalette, storedPalette as stored, type PaletteKey } from "@/lib/palette"
+
+export { PALETTES, type PaletteKey }
+
+/** The palette chosen in this browser, shared by every heatmap on every page. */
+export function usePalette(): [PaletteKey, (p: PaletteKey) => void] {
+  const [key, setKey] = useState<PaletteKey>(stored)
+  useEffect(() => {
+    const sync = () => setKey(stored())
+    window.addEventListener(EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
+  const set = (p: PaletteKey) => {
+    savePalette(p)
+    setKey(p)
+    window.dispatchEvent(new Event(EVENT))
+  }
+  return [key, set]
+}
+
+export function PaletteSelect() {
+  const [key, set] = usePalette()
+  return (
+    <Select value={key} onValueChange={(v) => set(v as PaletteKey)}>
+      <SelectTrigger size="sm" aria-label="热力图配色" className="w-auto"><SelectValue /></SelectTrigger>
+      <SelectContent position="popper">
+        {PALETTES.map((p) => (
+          <SelectItem key={p.key} value={p.key}>
+            <span className="flex items-center gap-1.5">
+              <span className="flex">{p.bins.map((b) => <span key={b} className={`inline-block h-3 w-2 ${b}`} />)}</span>
+              {p.label}
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 const WEEK = ["一", "二", "三", "四", "五", "六", "日"]
 
 /** "UTC+08:00" from seconds east of UTC. */
 export const offsetLabel = (s: number) =>
   `UTC${s < 0 ? "-" : "+"}${String(Math.floor(Math.abs(s) / 3600)).padStart(2, "0")}:${String((Math.abs(s) % 3600) / 60).padStart(2, "0")}`
 
-export function HeatGrid({ values, counts, thin, max, format, countLabel, lowLabel, highLabel, note }: {
+export function HeatGrid({ values, counts, thin, max, format, countLabel, lowLabel, highLabel, note, scale }: {
   /** [weekday][hour], Monday first; null is no data. */
   values: (number | null)[][]
   /** What stands behind each cell, shown on hover. */
@@ -33,7 +70,11 @@ export function HeatGrid({ values, counts, thin, max, format, countLabel, lowLab
   lowLabel: string
   highLabel: string
   note: string
+  /** Fixed: the scale means the same on every node. Relative: the darkest bin is this node's own highest cell. */
+  scale: "fixed" | "relative"
 }) {
+  const [palette] = usePalette()
+  const BINS = PALETTES.find((p) => p.key === palette)!.bins
   const edges = BINS.map((_, i) => (max * (i + 1)) / BINS.length)
   const bin = (v: number) => {
     const i = edges.findIndex((e) => v <= e + 1e-9)
@@ -73,7 +114,8 @@ export function HeatGrid({ values, counts, thin, max, format, countLabel, lowLab
           {highLabel}
         </span>
         <span className="flex items-center gap-1"><span className="inline-block h-3 w-4 rounded-[2px] border border-dashed" /> 无数据（不是 0）</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-4 rounded-[2px] bg-[#9dc8f7] outline-1 outline-offset-[-3px] outline-dotted outline-foreground/60 dark:bg-[#1757ac]" /> 样本少</span>
+        <span className="flex items-center gap-1"><span className={`inline-block h-3 w-4 rounded-[2px] ${BINS[1]} outline-1 outline-offset-[-3px] outline-dotted outline-foreground/60`} /> 样本少</span>
+        <span className="rounded border px-1">{scale === "fixed" ? "固定刻度" : "相对刻度：颜色只表示这个节点内的相对高低，红色不代表故障"}</span>
         <span>{note}</span>
       </div>
     </div>

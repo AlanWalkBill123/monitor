@@ -9,7 +9,7 @@ import { ChevronDown, ChevronRight, CircleAlert, ExternalLink, RefreshCw, Slider
 import { toast } from "sonner"
 
 import { Field, Segments } from "@/components/common"
-import { HeatGrid, offsetLabel } from "@/components/HeatGrid"
+import { HeatGrid, offsetLabel, PaletteSelect } from "@/components/HeatGrid"
 import { NodeSearch, searchNodes } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -560,6 +560,7 @@ function Heatmaps({ h, zone, days, hourly, hasMem }: { h: Heatmap; zone: { name:
           value={metric}
           onPick={setMetric}
         />
+        <PaletteSelect />
         <span className="text-xs text-muted-foreground">
           时区：{zone.name || "hub 系统时区"}（当前 {offsetLabel(zone.offset)}）
           {days < 28 && " · 范围少于 4 周，每格只有一两次观测，不足以说明规律"}
@@ -576,6 +577,7 @@ function Heatmaps({ h, zone, days, hourly, hasMem }: { h: Heatmap; zone: { name:
         lowLabel={metric === "net" ? "0" : "0%"}
         highLabel={metric === "net" ? `${rate(max)}（本节点最忙的格子，接收+发送）` : "100%"}
         note={`每格为该时段${hourly ? "小时汇总" : "分钟记录"}的加权平均${metric === "net" ? "吞吐，不是带宽占用率" : ""}`}
+        scale={metric === "net" ? "relative" : "fixed"}
       />
     </div>
   )

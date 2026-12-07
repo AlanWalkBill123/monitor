@@ -9,7 +9,7 @@ import { ChevronDown, ChevronRight, CircleAlert, ExternalLink, RefreshCw, Slider
 import { toast } from "sonner"
 
 import { Field, Segments } from "@/components/common"
-import { HeatGrid, offsetLabel } from "@/components/HeatGrid"
+import { HeatGrid, offsetLabel, PaletteSelect } from "@/components/HeatGrid"
 import { NodeSearch, searchNodes } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -591,7 +591,9 @@ function NetHeat({ h, zone, w, interval }: { h: HeatData; zone: { name: string; 
   const [metric, setMetric] = useState<HeatMetric>("p50")
   const values = h[metric]
   const top = Math.max(0, ...values.flat().map((v) => v ?? 0))
-  const max = metric === "fail_rate" ? Math.max(5, top) : top
+  // Failure rates on a fixed 0–10% scale (10% and above darkest); latency and
+  // spread relative to this node, since distance sets their level.
+  const max = metric === "fail_rate" ? 10 : top
   // Each weekday-hour occurs about days ÷ 7 times; a cell with under half the rounds that implies is thin.
   const thin = ((w.days / 7) * 3_600) / interval * 0.5
   return (
@@ -603,6 +605,7 @@ function NetHeat({ h, zone, w, interval }: { h: HeatData; zone: { name: string; 
           value={metric}
           onPick={setMetric}
         />
+        <PaletteSelect />
         <span className="text-xs text-muted-foreground">
           时区：{zone.name || "hub 系统时区"}（当前 {offsetLabel(zone.offset)}）
           {w.days < 28 && " · 范围少于 4 周，每格只有一两次观测，不足以说明规律"}
@@ -617,7 +620,8 @@ function NetHeat({ h, zone, w, interval }: { h: HeatData; zone: { name: string; 
         format={(v) => (metric === "fail_rate" ? `${v.toFixed(2)}%` : ms(v))}
         countLabel="次探测"
         lowLabel={metric === "fail_rate" ? "0%" : "0 ms"}
-        highLabel={metric === "fail_rate" ? `${max.toFixed(1)}%` : `${ms(max)}（本节点最高的格子）`}
+        highLabel={metric === "fail_rate" ? "≥ 10%" : `${ms(max)}（本节点最高的格子）`}
+        scale={metric === "fail_rate" ? "fixed" : "relative"}
         note={metric === "p50"
           ? hourly ? "每格为该时段各小时中位数的加权中位数（近似）" : "每格为该时段单次结果的中位数"
           : metric === "spread" ? "每格为该时段的 P95 − P50" : "每格为该时段记录的失败 ÷ 记录的探测"}
