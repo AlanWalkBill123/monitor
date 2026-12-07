@@ -51,6 +51,14 @@ Only these features exist on top of upstream:
    offers Windows install, update and uninstall commands (`lib/windows.ts`,
    `pages/Windows.tsx`). Windows nodes are told apart by `os` starting with
    "Windows".
+5. **Asset management (`资产管理`, `/admin/assets`).** Purposes, importance,
+   advisory renewal intention, provider, expected recurring recovery, service
+   list and private notes per node; per-currency cost and recovery totals; a
+   renewal calendar; a 资产 tab in the node editor; an overview card. Records
+   are `setting` rows `asset:node:<id>` served only by the admin routes
+   `GET /api/assets` and `PUT /api/assets/{id}` (`src/assets.rs`). They never
+   enter `NodeView`. Calculations: `web-admin/src/lib/assets.ts`. Design and
+   the Phase 8–10 roadmap: `custom/ASSETS.md`.
 
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
@@ -64,7 +72,10 @@ changes.
   `cycleMonths` in `lib/format.ts` are the renewal calculation, and
   `PUT /api/nodes/{id}` is the write path.
 - Do not change the database schema or `SCHEMA_VERSION`. Fork settings live in
-  the existing key/value `setting` table.
+  the existing key/value `setting` table. The version is one counter shared
+  with upstream: a fork migration N would make fork databases skip upstream's
+  own migration N. Per-node fork data uses `Db::node_records` /
+  `put_node_record` with its own key prefix.
 - The admin UI is Chinese-only, like upstream. There is no i18n framework, so do
   not add one.
 - Keep the visual style: shadcn components and the existing colour tokens
