@@ -56,7 +56,7 @@ Tested on disposable databases with the released custom-v1.6.0.5 and official v1
 
 | Measure | Value |
 |---|---|
-| Hub binary in the image | BINARY_DELTA |
+| Hub binary in the image | amd64 +106 kB (+1.21%), arm64 +74 kB (+0.95%) |
 | Panel JavaScript | +8.8 kB gzipped |
 | 网络分析, 500 nodes × 3 targets (15.1 M results, 3.2 M hourly rows) | 1.5–3.4 s per target; one node with heatmap ≤ 10 ms |
 | Database writes during continuous analysis | median unchanged, worst 48 ms |
