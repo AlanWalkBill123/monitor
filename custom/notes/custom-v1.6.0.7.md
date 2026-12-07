@@ -67,7 +67,7 @@ Tested on disposable databases with the released custom-v1.6.0.6 and official v1
 
 | Measure | Value |
 |---|---|
-| Hub binary (same toolchain, local build) | +294 kB (+3.3%) |
+| Hub binary in the image | amd64 +299 kB (+3.36%), arm64 +217 kB (+2.76%) |
 | Panel JavaScript | +5.8 kB gzipped |
 | Reports, 13 nodes | daily 111 ms, weekly 137 ms |
 | Reports, 500 nodes × 3 targets | daily 6.1 s, weekly 13.5 s, in the background, one at a time |
