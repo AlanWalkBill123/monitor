@@ -1265,6 +1265,56 @@ impl Db {
         put_setting(&self.conn(), key, value)
     }
 
+    // ---- Enhanced fork: per-node records in `setting` (src/assets.rs) ----
+    //
+    // A record is the row `<prefix><node id>`. `setting` rather than a table or
+    // a column: the schema version is one counter shared with upstream, and a
+    // fork migration would make every fork database skip upstream's migration
+    // of the same number. Node ids are never reissued (`next_id`), so a record
+    // cannot pass to a later node.
+
+    /// Every `<prefix><id>` row whose node exists, by id. One range over the
+    /// primary key: `LIKE` would scan the table.
+    pub fn node_records(&self, prefix: &str) -> Result<Vec<(i64, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT n.id, s.value FROM setting s JOIN node n ON n.id = CAST(substr(s.key, ?3) AS INTEGER)
+             WHERE s.key >= ?1 AND s.key < ?2 ORDER BY n.id",
+        )?;
+        let rows = stmt
+            .query_map(params![prefix, prefix_end(prefix), prefix.len() as i64 + 1], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Stores node `id`'s record when the node exists, in the same statement,
+    /// so a delete racing the write cannot leave an orphan. False when it does
+    /// not. Records left by a build that deletes nodes without knowing of them
+    /// are dropped here as well.
+    pub fn put_node_record(&self, prefix: &str, id: i64, value: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let stored = tx.execute(
+            "INSERT INTO setting (key, value) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM node WHERE id = ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![format!("{prefix}{id}"), value, id],
+        )? > 0;
+        tx.execute(
+            "DELETE FROM setting WHERE key >= ?1 AND key < ?2
+             AND CAST(substr(key, ?3) AS INTEGER) NOT IN (SELECT id FROM node)",
+            params![prefix, prefix_end(prefix), prefix.len() as i64 + 1],
+        )?;
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    pub fn drop_node_record(&self, prefix: &str, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM setting WHERE key = ?1", [format!("{prefix}{id}")])?;
+        Ok(())
+    }
+
     /// Stores the GitHub allow list and drops the bindings of the logins it no
     /// longer names, both or neither: a removal stored without its prune would
     /// leave the old account bound when the name is added back.
@@ -3037,6 +3087,16 @@ fn issued(conn: &Connection, table: &str) -> Result<i64> {
 
 /// The tables whose ids [`next_id`] issues.
 pub(crate) const ID_TABLES: [&str; 2] = ["node", "ping_task"];
+
+/// Enhanced fork: the first key past every key starting with `prefix`, an
+/// ASCII string ending in a byte below 0x7f.
+fn prefix_end(prefix: &str) -> String {
+    let mut end = prefix.as_bytes().to_vec();
+    if let Some(last) = end.last_mut() {
+        *last += 1;
+    }
+    String::from_utf8(end).expect("an ASCII prefix")
+}
 
 fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?)

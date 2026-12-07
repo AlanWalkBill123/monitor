@@ -1513,6 +1513,8 @@ pub async fn delete_node(_: Admin, State(app): State<Shared>, Path(id): Path<i64
     app.agents.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
     // Its held reading as well, which no node would book.
     crate::db::lock(&app.readings).remove(&id);
+    // Enhanced fork: its asset record, which `setting` does not cascade.
+    crate::assets::forget(&app, id);
     invalidate_snapshot(&app);
     Json(json!({"ok": true})).into_response()
 }

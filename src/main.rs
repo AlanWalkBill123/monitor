@@ -34,6 +34,8 @@ mod recurring;
 mod zone;
 // Enhanced fork: one-command Windows installation.
 mod windows_install;
+// Enhanced fork: asset records (purpose, recovery, renewal intention).
+mod assets;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -736,6 +738,9 @@ fn router(app: Shared) -> Router {
         .route("/api/db", get(api::db_stats))
         .route("/api/db/backup", get(api::db_backup))
         .route("/api/db/vacuum", post(api::db_vacuum))
+        // Enhanced fork: asset records, admin only.
+        .route("/api/assets", get(assets::list))
+        .route("/api/assets/{id}", put(assets::save))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
