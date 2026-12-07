@@ -13,6 +13,8 @@ import { SuggestInput, ZoneInput } from "@/components/suggest"
 import { api, changes, gbOf, type Node, trafficCorrection } from "@/lib/api"
 import { addMonths, clockSeconds, clockTime, cycleMonths, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
+// Enhanced fork: the 资产 page.
+import { AssetFields, useAssetDraft } from "@/pages/AssetTab"
 
 // Counters the panel can correct after migration or an accounting error.
 const TRAFFIC_FIELDS = [
@@ -186,11 +188,13 @@ function currencyHint(code: string) {
   }
 }
 
-type NodeTab = "basic" | "traffic" | "billing"
+export type NodeTab = "basic" | "traffic" | "billing" | "asset"
 const NODE_TABS: { key: NodeTab; label: string }[] = [
   { key: "basic", label: "基本" },
   { key: "traffic", label: "流量" },
   { key: "billing", label: "计费" },
+  // Enhanced fork: purpose, recovery and renewal intention (pages/AssetTab.tsx).
+  { key: "asset", label: "资产" },
 ]
 // The page each field is set on; the rest are on 基本.
 const PAGE_OF: Partial<Record<keyof Node, NodeTab>> = {
@@ -208,13 +212,15 @@ const PAGE_OF: Partial<Record<keyof Node, NodeTab>> = {
 
 // One dialog for everything set on a node, in three pages. Switching pages
 // keeps what was typed, and one save sends every page's changes.
-export function NodeForm({ node, nodes, onClose, onSaved }: {
+export function NodeForm({ node, nodes, onClose, onSaved, initialTab = "basic" }: {
   node: Node
   nodes: Node[]
   onClose: () => void
   onSaved: (group?: string) => void
+  initialTab?: NodeTab
 }) {
-  const [tab, setTab] = useState<NodeTab>("basic")
+  const [tab, setTab] = useState<NodeTab>(initialTab)
+  const asset = useAssetDraft(node.id)
   const [form, setForm] = useState(node)
   // The GB everything on the traffic page is entered in, the provider's.
   const gb = gbOf(form.traffic_base)
@@ -311,6 +317,11 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
           method: "PUT",
           body: JSON.stringify(correction),
         })
+      }
+      // Enhanced fork: the asset record, after the node it belongs to.
+      if (asset.dirty) {
+        sent = ["asset"]
+        await asset.save()
       }
       toast.success("节点设置已保存")
       onClose()
@@ -604,6 +615,20 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                   </div>
                 </Field>
               </div>
+            )}
+            {tab === "asset" && (
+              asset.draft ? (
+                <AssetFields
+                  draft={asset.draft}
+                  setDraft={asset.setDraft}
+                  used={asset.used}
+                  price={Math.max(0, Number(price) || 0)}
+                  currency={form.currency}
+                  cycle={unit === "once" ? "once" : `${length}m`}
+                />
+              ) : (
+                <p className="text-sm text-muted-foreground">{asset.error || "加载中…"}</p>
+              )
             )}
           </div>
           <DialogFooter className="border-t px-6 py-4">
