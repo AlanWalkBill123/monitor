@@ -114,6 +114,20 @@ assert.equal(Math.round(r.savings!.net! * 100) / 100, 12.5)
 r = run({}, {}, billed(1000, "JPY"))
 assert.deepEqual([r.review, r.savings!.complete, r.savings!.net], [true, false, null])
 
+// ---- final edge cases ----
+// Offline now, but with enough history: never proposed without a status check.
+r = run({}, {}, billed(), {}, { ...node, online: false })
+assert.deepEqual([r.utilization, r.review, r.savings], ["low", false, null])
+assert.ok(r.reasons.some((x) => x.includes("先确认节点状态")))
+// A burst the hourly P95 hides is named in the reasons.
+r = run({ cpu_peak: 97 })
+assert.equal(r.utilization, "low")
+assert.ok(r.reasons.some((x) => x.includes("CPU 峰值 97%") && x.includes("平滑")), r.reasons.join())
+assert.ok(!run({ cpu_peak: 40 }).reasons.some((x) => x.includes("CPU 峰值")), "a modest peak is not called out")
+// Unclassified stays a review for a human, never a recommendation to cancel.
+r = run({}, { purposes: [] })
+assert.ok(r.review && r.reasons.some((x) => x.includes("人工确认")) && !r.reasons.some((x) => x.includes("取消")))
+
 // ---- summary ----
 const s = summarizeAnalysis([
   run(),

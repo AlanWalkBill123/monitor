@@ -58,6 +58,16 @@ with like:
   with 5 days of history in a 30-day window shows 17%, never "complete". The
   real observation period (first and last row), the resolution, and when the
   node was added are shown beside it.
+- **Coverage is counted, not estimated.**
+  - Each minute row stands for one observed minute.
+  - Each hourly row carries `minutes`, the number of minute rows folded into
+    it, so a sparse hour with 5 rows counts 5 minutes, never 60.
+  - The only deviations are small:
+    - a minute holding just one report still counts as a minute;
+    - an agent run with `--interval` above 60 s writes fewer than one row a
+      minute, and is *under*-counted.
+
+    Neither makes coverage look higher than the time actually observed.
 - **Missing is not zero.** Offline time, gaps and a hub that was down simply
   have no rows. Nothing is filled in.
 - **Disk growth:** the least-squares slope of disk in use over the window,
@@ -134,6 +144,17 @@ protecting it. Each protection is stated in the node's reasons:
 | recovery covers the cost, or a profit | not financial waste |
 | cost unknown or unreadable cycle | no saving invented; complete the billing first |
 
+Two more protections:
+- **A node offline right now** is never proposed, even with enough history:
+  「当前离线：先确认节点状态，离线不代表闲置」.
+- **A recorded CPU peak** at or above the pressure threshold, and 30 points or
+  more above the P95, is named in the reasons whatever the verdict: 「记录到 CPU
+  峰值 97%（单次上报），远高于 P95…存在短时高负载」. This covers short jobs that
+  hourly means smooth away.
+
+"续费评估" is a list for a person to review. Nothing on the page proposes
+cancellation, and nothing is changed.
+
 The remaining cases are proposed for review, with notes:
 - 未分类 asks for a human decision on the purpose.
 - A partial recovery says how much income would be lost.
@@ -162,6 +183,11 @@ services.
   report rate are unchanged. No external service is used.
 - Public endpoints are unchanged. The router test checks `/api/nodes` (public
   and admin) and `/api/settings` for any analysis key.
+
+**Refused requests:** past the limit of 2, the hub answers 503
+「分析请求太多，稍后再试」. The page shows that message with a 重试 button and
+keeps the range switcher. If earlier results are on screen, they stay and are
+marked as the previous range's. A failed heatmap has its own 重试.
 
 ## 5. Measured (2026-12-07, release build, this workstation)
 
@@ -216,8 +242,11 @@ The rate line remains as information. The rate logic is unchanged.
 - **Fix, with no schema change:**
   - **On 计费:** a 「确认免费（0 成本）」 checkbox beside the price, bound to the
     same flag. Typing `0` in this editor ticks it, and typing a price above 0
-    clears it. Opening a node never changes it, so **a legacy 0 stays 未填成本
-    until confirmed**.
+    clears it. Typing `0` and then clearing the field undoes the tick it
+    caused; a box ticked by hand is left alone. Opening a node never changes
+    it, so **a legacy 0 stays 未填成本 until confirmed**. A node switched to a
+    price above 0 is recurring whatever the flag says, and the editor clears
+    the flag. All of this was verified in the browser on 2026-12-07.
   - **In the asset table:** a 「确认免费」 action on each 未填成本 row.
 - **States:**
   - confirmed free → ¥0.00 · 免费: configured, counted as 0, zero savings, and

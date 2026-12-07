@@ -5,7 +5,7 @@
 // and lib/assets.ts. Time series are not drawn here: each node links to its
 // status page, whose charts already show them.
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
-import { ChevronDown, ChevronRight, CircleAlert, ExternalLink, SlidersHorizontal, Star } from "lucide-react"
+import { ChevronDown, ChevronRight, CircleAlert, ExternalLink, RefreshCw, SlidersHorizontal, Star } from "lucide-react"
 import { toast } from "sonner"
 
 import { Field, Segments } from "@/components/common"
@@ -61,17 +61,20 @@ const unitName = (w: Window | undefined) => (w?.resolution === "minute" ? "分�
 
 function useAnalysis(range: RangeKey) {
   const [got, setGot] = useState<{ range: RangeKey; data: Data } | null>(null)
-  const [error, setError] = useState("")
+  const [failed, setFailed] = useState<{ range: RangeKey; attempt: number; message: string } | null>(null)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
     api<Data>(`/analysis?range=${range}`).then(
-      (data) => { if (live) { setGot({ range, data }); setError("") } },
-      (e: Error) => { if (live) setError(e.message) },
+      (data) => { if (live) { setGot({ range, data }); setFailed(null) } },
+      (e: Error) => { if (live) setFailed({ range, attempt, message: e.message }) },
     )
     return () => { live = false }
-  }, [range])
-  // The previous range's figures stay on screen, marked as updating, until the new ones arrive.
-  return { data: got?.data ?? null, error, loading: got?.range !== range }
+  }, [range, attempt])
+  const error = failed && failed.range === range && failed.attempt === attempt ? failed.message : ""
+  // The previous range's figures stay on screen, marked as updating, until the
+  // new ones arrive; a refusal ends the update with its reason and a retry.
+  return { data: got?.data ?? null, error, loading: got?.range !== range && !error, retry: () => setAttempt(attempt + 1), stale: !!got && got.range !== range }
 }
 
 function useConfig() {
@@ -125,7 +128,7 @@ const ANY = "__any__"
 
 export function Analysis({ nodes }: { nodes: Node[] }) {
   const [range, setRange] = useState<RangeKey>("30d")
-  const { data, error, loading } = useAnalysis(range)
+  const { data, error, loading, retry, stale } = useAnalysis(range)
   const { assets } = useAssets()
   const { rates } = useFx()
   const { config, reload: reloadConfig } = useConfig()
@@ -163,19 +166,37 @@ export function Analysis({ nodes }: { nodes: Node[] }) {
     .sort((x, y) => SORTERS[sort](x, y) || x.n.name.localeCompare(y.n.name, "zh-CN"))
   const w = data?.window
 
+  const failure = error && (
+    <Card className="flex-row flex-wrap items-center gap-2 p-4 text-sm">
+      <CircleAlert className="size-4 text-destructive" />
+      <span className="text-destructive">{error}</span>
+      {stale && <span className="text-muted-foreground">下面仍是上一个范围的结果。</span>}
+      <Button size="sm" variant="outline" className="ml-auto" onClick={retry}><RefreshCw /> 重试</Button>
+    </Card>
+  )
+  const head = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h1 className="text-lg font-semibold">资源分析</h1>
+      <div className="flex flex-wrap items-center gap-2">
+        <Segments<RangeKey> label="分析范围" options={RANGES.map((r) => ({ key: r.key, label: r.label }))} value={range} onPick={setRange} />
+        <Button variant="outline" size="sm" onClick={() => setSettings(true)}><SlidersHorizontal /> 评估设置</Button>
+      </div>
+    </div>
+  )
   if (error && !data) {
-    return <Card className="flex-row items-center gap-2 p-5 text-sm text-destructive"><CircleAlert className="size-4" /> {error}</Card>
+    return (
+      <div className="space-y-4">
+        {head}
+        {failure}
+        {settings && <ConfigDialog config={config} nodes={nodes} onClose={() => setSettings(false)} onSaved={reloadConfig} />}
+      </div>
+    )
   }
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-lg font-semibold">资源分析</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <Segments<RangeKey> label="分析范围" options={RANGES.map((r) => ({ key: r.key, label: r.label }))} value={range} onPick={setRange} />
-          <Button variant="outline" size="sm" onClick={() => setSettings(true)}><SlidersHorizontal /> 评估设置</Button>
-        </div>
-      </div>
+      {head}
 
+      {failure}
       {w && <WindowNote w={w} loading={loading} />}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
@@ -421,14 +442,15 @@ function Detail({ r, rates, w, range }: { r: Row; rates: Rates; w: Window; range
   const room = headroom(r.a)
   const [heat, setHeat] = useState<{ heatmap: Heatmap; zone: { name: string; offset: number } } | null>(null)
   const [heatError, setHeatError] = useState("")
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
     api<{ heatmap: Heatmap; zone: { name: string; offset: number } }>(`/analysis/${r.n.id}?range=${range}`).then(
-      (d) => { if (live) setHeat(d) },
+      (d) => { if (live) { setHeat(d); setHeatError("") } },
       (e: Error) => { if (live) setHeatError(e.message) },
     )
     return () => { live = false }
-  }, [r.n.id, range])
+  }, [r.n.id, range, attempt])
   const unit = unitName(w)
   return (
     <div className="space-y-4 px-5 py-4 text-sm">
@@ -488,7 +510,12 @@ function Detail({ r, rates, w, range }: { r: Row; rates: Rates; w: Window; range
 
       <div className="space-y-2">
         <h4 className="text-sm font-medium">按星期 × 小时的典型利用率</h4>
-        {heatError ? <p className="text-xs text-destructive">{heatError}</p>
+        {heatError ? (
+          <p className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-destructive">{heatError}</span>
+            <Button size="sm" variant="outline" onClick={() => { setHeatError(""); setAttempt(attempt + 1) }}><RefreshCw /> 重试</Button>
+          </p>
+        )
           : !heat ? <p className="text-xs text-muted-foreground">加载中…</p>
           : <Heatmaps h={heat.heatmap} zone={heat.zone} days={w.days} hourly={w.resolution === "hour"} hasMem={r.a.mem_total > 0} />}
       </div>

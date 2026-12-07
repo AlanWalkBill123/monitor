@@ -237,13 +237,18 @@ export function assess(
   if (utilization !== "insufficient" && s.cpu_p95 !== null && s.cpu_p95 < c.low_cpu_p95 && net !== null && net >= c.low_net_avg) {
     reasons.push(`CPU P95 较低，但网络活动较高（平均 ${rate(net)}）${tags.includes("forwarding") ? "，符合中转/线路用途" : "，可能是正常的中转或代理节点"}。`)
   }
+  // A short burst disappears into hourly means; the recorded peak keeps it.
+  if (utilization !== "insufficient" && utilization !== "tight" && s.cpu_peak !== null && s.cpu_p95 !== null && s.cpu_peak >= c.tight_cpu_p95 && s.cpu_peak - s.cpu_p95 >= 30) {
+    reasons.push(`记录到 CPU 峰值 ${pct(s.cpu_peak)}（单次上报），远高于 P95 ${pct(s.cpu_p95)}：存在短时高负载，${w.days > 1 ? "小时" : "分钟"}均值把它平滑掉了，评估前请确认这些任务。`)
+  }
   if (s.capacity_changed) reasons.push("观察期内出现过高于当前容量的读数，机器可能调整过配置，内存百分比不作判断。")
   if (utilization === "insufficient" && pressure.length) reasons.push(`但已发现资源压力：${pressure.join("；")}。`)
 
   // Renewal review: low utilization, and nothing that protects the node.
   let review = utilization === "low"
   if (review) {
-    if (tags.includes("important")) { review = false; reasons.push("重要基础设施，仅提供资源余量参考。") }
+    if (tags.includes("offline")) { review = false; reasons.push("当前离线：先确认节点状态，离线不代表闲置，暂不列入续费评估。") }
+    else if (tags.includes("important")) { review = false; reasons.push("重要基础设施，仅提供资源余量参考。") }
     else if (tags.includes("standby")) { review = false; reasons.push("备用节点，可能有意闲置。") }
     else if (tags.includes("excluded")) { review = false; reasons.push("已设置为不参与续费评估。") }
     else if (tags.includes("drop")) { review = false; reasons.push("已标记到期不续，节省已计入资产管理的潜在节省，这里不重复计算。") }

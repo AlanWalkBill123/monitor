@@ -2,7 +2,7 @@
 // by the editor's one 保存 button, after the node itself, through
 // PUT /api/assets/{id}. Cost is never entered here: it is the 计费 page's price
 // and cycle, read live from the editor so the figures follow what is typed.
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Banknote, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react"
 
 import { Field, OptionRow, Segments, TEXT_BOX } from "@/components/common"
@@ -509,14 +509,23 @@ function ProjectFields({ p, payments, onChange, onRemove }: {
 export function FreeToggle({ asset, price }: { asset: AssetDraft; price: string }) {
   const draft = asset.draft
   const [initial] = useState(price)
+  const [initialFree] = useState(asset.draft?.free ?? false)
+  // What this control last set by itself, so that clearing a typed 0 undoes
+  // it without undoing a box ticked by hand.
+  const auto = useRef<boolean | null>(null)
   const typedZero = /^\s*0+(\.0*)?\s*$/.test(price)
   const positive = Number(price) > 0
   const { setDraft } = asset
   useEffect(() => {
-    if (!draft || price === initial) return
-    if (typedZero && !draft.free) setDraft({ ...draft, free: true })
-    if (positive && draft.free) setDraft({ ...draft, free: false })
-  }, [price, initial, typedZero, positive, draft, setDraft])
+    if (!draft) return
+    if (price === initial) {
+      if (auto.current !== null && draft.free === auto.current && draft.free !== initialFree) setDraft({ ...draft, free: initialFree })
+      auto.current = null
+      return
+    }
+    if (typedZero && !draft.free) { auto.current = true; setDraft({ ...draft, free: true }) }
+    if (positive && draft.free) { auto.current = false; setDraft({ ...draft, free: false }) }
+  }, [price, initial, initialFree, typedZero, positive, draft, setDraft])
   if (!draft || positive) return null
   return (
     <label className="col-span-2 flex cursor-pointer items-start gap-2 text-sm">
