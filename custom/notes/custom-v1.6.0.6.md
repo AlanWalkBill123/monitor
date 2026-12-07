@@ -24,10 +24,12 @@ Sixth enhanced Monitor Hub release, still based on upstream **monitor-probe/moni
   - Failures are never part of latency percentiles. TCP connection failures are not called packet loss.
   - Missing rounds count neither as successes nor as failures.
 - **Indicators are rule-based with editable thresholds:** 表现稳定, 延迟波动较大, 连接失败较多, 晚高峰劣化, 近期质量下降, 数据不足.
-  - A distant but steady node is not "unstable".
+  - A distant but steady node is not "unstable". Intermittent spikes too rare to move the P95 are counted and reported.
+  - A P95 rise counts as degradation even when the P50 stays put.
+  - "Stable" also requires that few rounds went missing while the node was online.
   - Peak-hour degradation needs both an absolute (15 ms) and a relative (20%) rise, and enough samples in both periods.
   - "Stable" needs single-result evidence; hourly summaries alone say 「未见异常（证据有限）」.
-  - When several nodes degrade toward the same target together, the page notes it without blaming the target or a provider.
+  - When several nodes degrade toward the same target on the same dates, the page names those dates without blaming the target or a provider.
 - **Peak window:** set in the hub's time zone. It defaults to 19:00–23:00 and may cross midnight.
 - **Probe target or interval changes** are recorded from now on. Results from before a change are not mixed with the new series.
 

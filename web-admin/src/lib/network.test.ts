@@ -71,9 +71,41 @@ assert.ok(a.reasons.some((x) => x.includes("没有记录")), a.reasons.join())
 // Approximation is said.
 assert.ok(assessNet(R({ approximate: true }), "all", C, 60).reasons.some((x) => x.includes("近似")))
 
+// ---- final edge cases ----
+// Tail-only degradation at peak: P50 steady, P95 up.
+a = assessNet(R({ peak: S({ p50: 40, p95: 120, attempts: 1_680 }), off: S({ p50: 40, p95: 50 }) }), "all", C, 60)
+assert.ok(a.flags.includes("peak") && a.reasons.some((x) => x.includes("P95 从 50 ms 升到 120 ms") && x.includes("P50 基本不变")), a.reasons.join())
+// Tail-only decline.
+a = assessNet(R({ recent: S({ p50: 40, p95: 120 }), previous: S({ p50: 40, p95: 50 }) }), "all", C, 60)
+assert.ok(a.flags.includes("decline"))
+// Rare spikes the P95 cannot see.
+a = assessNet(R({ all: S({ spikes: 200, answered: 9_990, max: 900 }) }), "all", C, 60)
+assert.ok(a.flags.includes("volatile") && a.reasons.some((x) => x.startsWith("间歇性尖峰")), a.reasons.join())
+assert.ok(!assessNet(R({ all: S({ spikes: 20, answered: 9_990 }) }), "all", C, 60).flags.includes("volatile"), "0.2% is under 1%")
+// Peak degradation does not hide spikes outside the peak.
+a = assessNet(R({ peak: S({ p50: 79, attempts: 1_680 }), off: S({ p50: 40, p95: 42, spread: 2, spikes: 300, answered: 8_390, attempts: 8_400 }) }), "all", C, 60)
+assert.deepEqual(a.flags, ["peak", "volatile"])
+// Rounds missing while online keep a clean record from reading as stable.
+a = assessNet(R({ all: S({ attempts: 7_000, answered: 6_990, coverage: 69 }) }), "all", C, 60)
+assert.deepEqual(a.flags, ["limited"])
+assert.ok(a.reasons.some((x) => x.includes("不能判定为稳定")))
+// Offline time alone (rounds present whenever online) is disclosed but not "missing".
+a = assessNet(R({ all: S({ attempts: 7_000, answered: 6_990, coverage: 69, online_minutes: 7_000 }) }), "all", C, 60)
+assert.ok(a.flags.includes("stable") && a.reasons.some((x) => x.includes("在线约 69%")))
+// Unknown history: a decline says the periods may not be comparable.
+a = assessNet(R({ recent: S({ p50: 80 }), previous: S({ p50: 40 }), series_since: null }), "all", C, 60)
+assert.ok(a.reasons.some((x) => x.includes("不一定完全可比")))
+
 // ---- shared observation and helpers ----
-const sh = shared(["a", "b", "c", "d"].map((n, i) => ({ node: { id: i, name: n }, a: { flags: i < 3 ? ["peak" as const] : [], reasons: [], sufficient: true } })), C)
-assert.deepEqual([sh.peak, sh.decline], [["a", "b", "c"], []])
+// Shared: the flagged nodes' degraded dates must coincide.
+const node = (i: number, days: string[]) => ({ node: { id: i, name: `n${i}` }, a: { flags: ["peak" as const], reasons: [], sufficient: true }, r: { peak_days: days, decline_days: [] } })
+let sh = shared([node(1, ["d1", "d2"]), node(2, ["d1", "d2", "d3"]), node(3, ["d2", "d1"]), node(4, [])], C, 7)
+assert.deepEqual([sh.peak.nodes, sh.peak.dates], [["n1", "n2", "n3"], ["d1", "d2"]])
+sh = shared([node(1, ["d1"]), node(2, ["d2"]), node(3, ["d3"])], C, 7)
+assert.deepEqual(sh.peak.nodes, [], "three nodes flagged on different days: no shared observation")
+sh = shared([node(1, ["d1"]), node(2, ["d1"]), node(3, ["d1"])], C, 7)
+assert.deepEqual(sh.peak.nodes, [], "one common day in a week is not enough")
+assert.deepEqual(shared([node(1, ["d1"]), node(2, ["d1"]), node(3, ["d1"])], C, 1).peak.dates, ["d1"], "a 24-hour range has one day")
 assert.deepEqual(worse(60, 40, C), { ms: 20, pct: 50 })
 assert.equal(worse(60, null, C), null)
 assert.deepEqual(delta(S({ p50: 50, p95: 70, fail_rate: 1 }), S({ p50: 40, p95: 60, fail_rate: 0.5 })), { p50: 10, p95: 10, fail: 0.5 })

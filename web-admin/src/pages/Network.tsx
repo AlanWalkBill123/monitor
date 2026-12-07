@@ -161,7 +161,7 @@ export function Network({ nodes }: { nodes: Node[] }) {
       return [{ n, r, s: r[period], v: assessNet(r, period, config, view.interval), asset, e: economics(n, asset, rates) }]
     })
   }, [view, target, nodes, assets, rates, period, config])
-  const common = shared(rows.map((x) => ({ node: x.n, a: assessNet(x.r, "all", config, view?.interval ?? 60) })), config)
+  const common = shared(rows.map((x) => ({ node: x.n, a: assessNet(x.r, "all", config, view?.interval ?? 60), r: x.r })), config, view?.window.days ?? 7)
   const purposes = [...new Set(rows.flatMap((r) => r.asset.purposes))]
   const found = new Set(searchNodes(nodes, query).map((n) => n.id))
   const list = rows
@@ -230,11 +230,11 @@ export function Network({ nodes }: { nodes: Node[] }) {
         <Stat label="晚高峰劣化" value={period === "all" ? count("peak") : "—"} tone={count("peak") ? "text-near" : ""} />
         <Stat label="近期质量下降" value={period === "all" ? count("decline") : "—"} tone={count("decline") ? "text-near" : ""} />
       </div>
-      {(common.peak.length > 0 || common.decline.length > 0) && period === "all" && (
+      {(common.peak.nodes.length > 0 || common.decline.nodes.length > 0) && period === "all" && (
         <p className="rounded-md border border-near/40 bg-near/5 px-3 py-2 text-sm text-near">
-          {common.peak.length > 0 && `${common.peak.length} 个节点到这个目标同时出现高峰劣化（${common.peak.join("、")}）。`}
-          {common.decline.length > 0 && `${common.decline.length} 个节点到这个目标同时出现近期质量下降（${common.decline.join("、")}）。`}
-          这只是共同现象的观测，不说明目标本身或某个运营商有问题。
+          {common.peak.nodes.length > 0 && `${common.peak.nodes.join("、")} 到这个目标在相同日期（${common.peak.dates.join("、")}）都出现了高峰劣化。`}
+          {common.decline.nodes.length > 0 && `${common.decline.nodes.join("、")} 到这个目标在相同日期（${common.decline.dates.join("、")}）都比上一期变差。`}
+          这只是时间上重合的观测，不能说明原因，也不说明目标本身或某个运营商有问题。
         </p>
       )}
 
@@ -319,7 +319,8 @@ function TargetNote({ t, w, interval, series }: { t: Target; w: NetWindow; inter
       </p>
       {series !== null
         ? <p>当前目标和间隔自 {new Date(series * 1000).toLocaleString("zh-CN", { hour12: false })} 起生效（创建或修改），{series > w.since ? <span className="text-near">之前的记录属于不同的测量，不计入。</span> : "所选范围都在其后。"}</p>
-        : <p>没有记录到目标或间隔的修改（本版本之前的修改无法追溯）。</p>}
+        : <p className="text-near">没有记录到目标或间隔的修改：本版本之前的修改无法追溯，历史数据不能确认都来自同一目标和间隔。</p>}
+      <p>节点分配的变化不被记录：未分配期间表现为缺少记录，不算失败。</p>
       {t.changes.at(-1)?.detected && (
         <p className="text-near">目标或间隔在不记录修改的旧版本中改过，修改时间未知；从发现时起重新统计，之前的记录可能混有两个目标，因此不计入。</p>
       )}
@@ -495,6 +496,7 @@ function Detail({ x, rates, config, task, range }: { x: Row; rates: Rates; confi
           <>
             <p className="text-xs text-muted-foreground">
               两段都按{r.cmp_hourly ? "小时汇总（P50 为近似）" : "单次结果"}计算，时长相同，时区相同。
+              {r.series_since === null && <span className="text-near">本版本之前目标、间隔或节点分配是否变过无法确认，两期不一定完全可比。</span>}
               P50 {d.p50 === null ? "—" : `${d.p50 >= 0 ? "+" : "−"}${ms(Math.abs(d.p50))}`}，
               {r.cmp_hourly ? "小时中位数 P95" : "P95"} {d.p95 === null ? "—" : `${d.p95 >= 0 ? "+" : "−"}${ms(Math.abs(d.p95))}`}，
               失败率 {d.fail === null ? "—" : `${d.fail >= 0 ? "+" : "−"}${Math.abs(d.fail).toFixed(2)} 个百分点`}。
@@ -555,6 +557,7 @@ function SliceTable({ rows }: { rows: [string, NetStats][] }) {
             <th className="px-3 py-1.5 text-right font-normal">P50</th>
             <th className="px-3 py-1.5 text-right font-normal">P95</th>
             <th className="px-3 py-1.5 text-right font-normal">波动</th>
+            <th className="px-3 py-1.5 text-right font-normal" title="比 P50 慢 50 ms 以上且至少一倍的连接">尖峰</th>
             <th className="px-3 py-1.5 text-right font-normal">最大</th>
             <th className="px-3 py-1.5 text-right font-normal">失败率</th>
             <th className="px-3 py-1.5 text-right font-normal">次数</th>
@@ -568,6 +571,7 @@ function SliceTable({ rows }: { rows: [string, NetStats][] }) {
               <td className="px-3 py-1.5 text-right">{ms(s.p50)}{s.p50 !== null && !s.p50_exact && <span className="text-xs text-muted-foreground">≈</span>}</td>
               <td className="px-3 py-1.5 text-right">{s.p95 !== null ? ms(s.p95) : s.hourly_p95 !== null ? <span title="小时中位数的 P95，不是单次连接的 P95">{ms(s.hourly_p95)}<span className="text-xs text-muted-foreground">（小时）</span></span> : "—"}</td>
               <td className="px-3 py-1.5 text-right">{ms(s.spread)}</td>
+              <td className="px-3 py-1.5 text-right">{s.spikes !== null && s.spikes !== undefined && s.answered > 0 ? pct((s.spikes / s.answered) * 100, 1) : "—"}</td>
               <td className="px-3 py-1.5 text-right">{ms(s.max)}</td>
               <td className="px-3 py-1.5 text-right">{pct(s.fail_rate, 2)}</td>
               <td className="px-3 py-1.5 text-right">{s.attempts}</td>
@@ -675,7 +679,9 @@ function ConfigDialog({ config, onClose, onSaved }: { config: NetConfig; onClose
               {num("degrade_ms", "劣化 ≥ ms", "高峰或近期 P50 增加")}
               {num("degrade_ratio", "且劣化 ≥ %")}
               {num("degrade_fail_pp", "或失败率增加 ≥ 百分点")}
-              {num("shared_min_nodes", "共同现象最少节点数")}
+              {num("spike_ms", "尖峰：比 P50 慢 ≥ ms", "且至少慢一倍")}
+              {num("spike_share", "尖峰占比 ≥ %")}
+              {num("shared_min_nodes", "共同现象最少节点数", "且至少两个相同日期")}
             </div>
           </section>
           <Button type="button" variant="ghost" size="sm" onClick={() => setC(DEFAULT_NET_CONFIG)}>恢复默认</Button>

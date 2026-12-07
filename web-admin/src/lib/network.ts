@@ -15,6 +15,8 @@ export type NetStats = {
   mean: number | null
   p95: number | null
   spread: number | null
+  /** Single results only: answers ≥ P50 + max(spike_ms, P50). */
+  spikes?: number | null
   hourly_p95: number | null
   expected: number | null
   coverage: number | null
@@ -36,6 +38,10 @@ export type NodeResult = {
   previous_peak: NetStats
   series_since: number | null
   approximate: boolean
+  /** Local dates with this node's own peak degradation. */
+  peak_days?: string[]
+  /** Local dates of this window worse than the previous window. */
+  decline_days?: string[]
 }
 
 export type Change = { at: number; target: string; interval: number; detected?: boolean }
@@ -57,6 +63,8 @@ export type NetConfig = {
   degrade_ratio: number
   degrade_fail_pp: number
   shared_min_nodes: number
+  spike_ms: number
+  spike_share: number
 }
 
 /** The hub's defaults (`network::Config::default`). */
@@ -74,6 +82,8 @@ export const DEFAULT_NET_CONFIG: NetConfig = {
   degrade_ratio: 20,
   degrade_fail_pp: 2,
   shared_min_nodes: 3,
+  spike_ms: 50,
+  spike_share: 1,
 }
 
 export const NET_RANGES = [
@@ -159,11 +169,14 @@ export function assessNet(r: NodeResult, period: Period, c: NetConfig, interval:
   // Peak against off-peak, each with enough of its own.
   if (period === "all" && enough(r.peak, c, c.min_period_samples) && enough(r.off, c, c.min_period_samples)) {
     const lat = worse(r.peak.p50, r.off.p50, c)
+    // The tail: a P95 rise with a steady P50 is degradation too.
+    const tail = r.peak.p50_exact ? worse(r.peak.p95, r.off.p95, c) : null
     const fail = r.peak.fail_rate !== null && r.off.fail_rate !== null && r.peak.fail_rate - r.off.fail_rate >= c.degrade_fail_pp && r.peak.failed >= c.fail_min
-    if (lat || fail) {
+    if (lat || tail || fail) {
       flags.push("peak")
       const parts = []
       if (lat) parts.push(`P50 从 ${ms(r.off.p50)} 升到 ${ms(r.peak.p50)}（+${ms(lat.ms)}，+${Math.round(lat.pct)}%）`)
+      if (tail) parts.push(`P95 从 ${ms(r.off.p95)} 升到 ${ms(r.peak.p95)}（+${ms(tail.ms)}，尾部延迟变差${lat ? "" : "，P50 基本不变"}）`)
       if (fail) parts.push(`失败率从 ${pct(r.off.fail_rate, 2)} 升到 ${pct(r.peak.fail_rate, 2)}`)
       reasons.push(`观察到高峰时段劣化：${parts.join("，")}。这是观测结果，不能据此认定运营商拥塞或线路问题。`)
     }
@@ -171,7 +184,12 @@ export function assessNet(r: NodeResult, period: Period, c: NetConfig, interval:
   // With a peak-hour rise already found, the all-day spread mostly measures
   // that rise; variability is then judged outside the peak.
   const within = flags.includes("peak") && enough(r.off, c, c.min_period_samples) ? r.off : s
-  if (sufficient) {
+  const spikeShare = within.spikes && within.answered > 0 ? (within.spikes / within.answered) * 100 : 0
+  if (sufficient && spikeShare >= c.spike_share && (within.spikes ?? 0) >= c.fail_min && !flags.includes("volatile")) {
+    flags.push("volatile")
+    reasons.push(`间歇性尖峰：${within === s ? "" : "非高峰时段"}${pct(spikeShare, 1)} 的连接（${within.spikes} 次）比 P50 慢 ${c.spike_ms} ms 以上且至少一倍，最大 ${ms(within.max)}。少于 5% 时 P95 看不出来。`)
+  }
+  if (sufficient && !flags.includes("volatile")) {
     if (within.p50_exact && within.spread !== null && within.p50 !== null) {
       if (within.spread >= c.spread_ms && within.spread >= (within.p50 * c.spread_ratio) / 100) {
         flags.push("volatile")
@@ -188,17 +206,28 @@ export function assessNet(r: NodeResult, period: Period, c: NetConfig, interval:
   // This window against the previous one, at one resolution.
   if (period === "all" && r.cmp_available && enough(r.recent, c, c.min_period_samples) && enough(r.previous, c, c.min_period_samples)) {
     const lat = worse(r.recent.p50, r.previous.p50, c)
+    const tailNow = r.recent.p95 ?? r.recent.hourly_p95
+    const tailBefore = r.previous.p95 ?? r.previous.hourly_p95
+    const tail = worse(tailNow, tailBefore, c)
     const fail = r.recent.fail_rate !== null && r.previous.fail_rate !== null && r.recent.fail_rate - r.previous.fail_rate >= c.degrade_fail_pp && r.recent.failed >= c.fail_min
-    if (lat || fail) {
+    if (lat || tail || fail) {
       flags.push("decline")
       const parts = []
       if (lat) parts.push(`P50 从 ${ms(r.previous.p50)} 升到 ${ms(r.recent.p50)}`)
+      if (tail) parts.push(`${r.recent.p95 !== null ? "P95" : "小时中位数 P95"} 从 ${ms(tailBefore)} 升到 ${ms(tailNow)}`)
       if (fail) parts.push(`失败率从 ${pct(r.previous.fail_rate, 2)} 升到 ${pct(r.recent.fail_rate, 2)}`)
-      reasons.push(`与前一个同长度时段相比质量下降：${parts.join("，")}。仅为统计变化，不能据此推断线路变更、商家故障或攻击。`)
+      reasons.push(`与前一个同长度时段相比质量下降：${parts.join("，")}。仅为统计变化，不能据此推断线路变更、商家故障或攻击。${r.series_since === null ? "本版本之前目标、间隔或节点分配是否变过无法确认，两期不一定完全可比。" : ""}`)
     }
   }
+  // Rounds missing while the node was online -- a resolver overrunning 900 ms
+  // among them -- are neither failures nor successes; too many and "stable"
+  // would rest on the rounds that happened to work.
+  const missingOnline = expectedOnline !== null && expectedOnline > 0 ? Math.max(0, 100 - (s.attempts / expectedOnline) * 100) : 0
   if (sufficient && flags.length === 0) {
-    if (s.p50_exact) {
+    if (missingOnline >= 10) {
+      flags.push("limited")
+      reasons.push(`没有发现失败或劣化，但节点在线期间约 ${pct(missingOnline, 0)} 的轮次没有结果（如解析超时），不能判定为稳定。`)
+    } else if (s.p50_exact) {
       flags.push("stable")
       reasons.push(`表现稳定：P50 ${ms(s.p50)}，P95 ${ms(s.p95)}，失败率 ${pct(s.fail_rate, 2)}。`)
     } else {
@@ -210,15 +239,28 @@ export function assessNet(r: NodeResult, period: Period, c: NetConfig, interval:
   return { flags, reasons, sufficient }
 }
 
-/** Nodes showing the same degradation to the same target. Observation only. */
-export function shared(assessments: { node: Pick<Node, "id" | "name">; a: NetAssessment }[], c: NetConfig) {
-  const of = (f: Flag) => assessments.filter((x) => x.a.flags.includes(f)).map((x) => x.node.name)
-  const peak = of("peak")
-  const decline = of("decline")
-  return {
-    peak: peak.length >= c.shared_min_nodes ? peak : [],
-    decline: decline.length >= c.shared_min_nodes ? decline : [],
+/**
+ * Nodes showing the same degradation to the same target on the same local
+ * dates. Observation only: several nodes flagged in one window is not enough,
+ * the days must coincide -- at least `shared_min_nodes` nodes degraded on each
+ * of at least two common dates (one for a 24-hour range).
+ */
+export function shared(
+  rows: { node: Pick<Node, "id" | "name">; a: NetAssessment; r: Pick<NodeResult, "peak_days" | "decline_days"> }[],
+  c: NetConfig,
+  days: number,
+) {
+  const need = days <= 1 ? 1 : 2
+  const of = (flag: Flag, key: "peak_days" | "decline_days") => {
+    const flagged = rows.filter((x) => x.a.flags.includes(flag))
+    const count = new Map<string, string[]>()
+    for (const x of flagged) for (const d of x.r[key] ?? []) count.set(d, [...(count.get(d) ?? []), x.node.name])
+    const dates = [...count].filter(([, names]) => names.length >= c.shared_min_nodes).map(([d]) => d).sort()
+    if (dates.length < need) return { nodes: [] as string[], dates: [] as string[] }
+    const nodes = [...new Set(dates.flatMap((d) => count.get(d)!))]
+    return { nodes, dates }
   }
+  return { peak: of("peak", "peak_days"), decline: of("decline", "decline_days") }
 }
 
 export type Change2 = { p50: number | null; p95: number | null; fail: number | null }

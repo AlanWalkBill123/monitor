@@ -73,6 +73,21 @@ pub struct Config {
     pub degrade_ratio: f64,
     pub degrade_fail_pp: f64,
     pub shared_min_nodes: i64,
+    /// A single result at least this many ms above the P50, and at least
+    /// double it, is a spike.
+    #[serde(default = "spike_ms")]
+    pub spike_ms: f64,
+    /// Spikes in at least this percentage of answers make the latency volatile.
+    #[serde(default = "spike_share")]
+    pub spike_share: f64,
+}
+
+fn spike_ms() -> f64 {
+    50.0
+}
+
+fn spike_share() -> f64 {
+    1.0
 }
 
 impl Default for Config {
@@ -91,6 +106,8 @@ impl Default for Config {
             degrade_ratio: 20.0,
             degrade_fail_pp: 2.0,
             shared_min_nodes: 3,
+            spike_ms: spike_ms(),
+            spike_share: spike_share(),
         }
     }
 }
@@ -108,6 +125,8 @@ impl Config {
             ("失败率增加", self.degrade_fail_pp, 100.0),
             ("波动毫秒", self.spread_ms, 10_000.0),
             ("劣化毫秒", self.degrade_ms, 10_000.0),
+            ("尖峰毫秒", self.spike_ms, 10_000.0),
+            ("尖峰比例", self.spike_share, 100.0),
         ] {
             if !(v.is_finite() && (0.0..=max).contains(&v)) {
                 return Err(format!("{name}超出范围"));
@@ -227,6 +246,9 @@ pub struct NetStats {
     pub p95: Option<f64>,
     /// P95 − P50, single results only.
     pub spread: Option<f64>,
+    /// Single results only: answers at least `spike_ms` above the P50 and at
+    /// least double it. Intermittent slow connections too rare to move the P95.
+    pub spikes: Option<i64>,
     /// Hours only: P95 of the hourly medians, weighted by answers. Not a P95
     /// of connections; how much the typical latency moved from hour to hour.
     pub hourly_p95: Option<f64>,
@@ -319,7 +341,17 @@ impl Slice {
         }
     }
 
-    pub fn finish(mut self, interval: i64, slice_seconds: i64, online_minutes: i64) -> NetStats {
+    pub fn finish(self, interval: i64, slice_seconds: i64, online_minutes: i64) -> NetStats {
+        self.finish_with(interval, slice_seconds, online_minutes, spike_ms())
+    }
+
+    pub fn finish_with(
+        mut self,
+        interval: i64,
+        slice_seconds: i64,
+        online_minutes: i64,
+        spike: f64,
+    ) -> NetStats {
         let answered =
             if self.hourly { self.medians.iter().map(|m| m.1).sum() } else { self.answers.len() as i64 };
         let attempts = answered + self.failed;
@@ -349,6 +381,10 @@ impl Slice {
             s.p95 = rank(&self.answers, 0.95);
             s.mean = (answered > 0).then(|| self.answers.iter().sum::<i64>() as f64 / answered as f64);
             s.spread = s.p95.zip(s.p50).map(|(a, b)| a - b);
+            s.spikes = s.p50.map(|p50| {
+                let at = (p50 + spike.max(p50)).ceil() as i64;
+                (self.answers.len() - self.answers.partition_point(|&x| x < at)) as i64
+            });
         }
         s
     }
@@ -443,6 +479,13 @@ pub struct NodeResult {
     pub series_since: Option<i64>,
     /// Some hourly row was split by a half-hour zone offset.
     pub approximate: bool,
+    /// Local dates on which this node's own peak P50 exceeded its off-peak P50
+    /// by both degradation thresholds, for telling whether several nodes'
+    /// degradation actually coincided.
+    pub peak_days: Vec<String>,
+    /// Local dates of this window whose P50 exceeded the previous window's by
+    /// both thresholds, at the comparison's resolution.
+    pub decline_days: Vec<String>,
 }
 
 /// The heatmap of one node and probe: weekday × local hour.
@@ -479,6 +522,10 @@ pub fn analyse(
     let mut cells: Vec<Vec<Slice>> =
         if heat { (0..7).map(|_| (0..24).map(|_| Slice::default()).collect()).collect() } else { Vec::new() };
     let mut approx = false;
+    // Per local date, peak and off-peak, for `peak_days`.
+    let mut days: BTreeMap<String, (Slice, Slice)> = BTreeMap::new();
+    let date_of =
+        |ts: i64| DateTime::<Utc>::from_timestamp(ts, 0).map(|at| zone.local(at).date_naive().to_string());
     if w.hourly {
         for h in app.db.probe_hours(node, task, from, w.now)? {
             let Some((d, hr, a)) = local(zone, h.ts, true) else { continue };
@@ -488,6 +535,14 @@ pub fn analyse(
                 peak.hour(&h)
             } else {
                 off.hour(&h)
+            }
+            if let Some(day) = date_of(h.ts) {
+                let d = days.entry(day).or_default();
+                if c.peak(hr) {
+                    d.0.hour(&h)
+                } else {
+                    d.1.hour(&h)
+                }
             }
             if heat {
                 cells[d][hr as usize].hour(&h);
@@ -502,15 +557,38 @@ pub fn analyse(
             } else {
                 off.result(ts, latency)
             }
+            if let Some(day) = date_of(ts) {
+                let d = days.entry(day).or_default();
+                if c.peak(hr) {
+                    d.0.result(ts, latency)
+                } else {
+                    d.1.result(ts, latency)
+                }
+            }
             if heat {
                 cells[d][hr as usize].result(ts, latency);
             }
         })?;
     }
     let (ps, os) = split_seconds(zone, c, from, w.now);
-    r.all = all.finish(interval, w.now - from, online_in(&hours_online, zone, c, from, w.now, None));
-    r.peak = peak.finish(interval, ps, online_in(&hours_online, zone, c, from, w.now, Some(true)));
-    r.off = off.finish(interval, os, online_in(&hours_online, zone, c, from, w.now, Some(false)));
+    let worse = |now: Option<f64>, before: Option<f64>| match (now, before) {
+        (Some(n), Some(b)) => n - b >= c.degrade_ms && (b <= 0.0 || (n - b) / b * 100.0 >= c.degrade_ratio),
+        _ => false,
+    };
+    // A day counts only with enough rounds in both of its periods.
+    r.peak_days = days
+        .into_iter()
+        .filter_map(|(day, (p, o))| {
+            let (p, o) = (p.finish(interval, 0, 0), o.finish(interval, 0, 0));
+            (p.attempts >= 10 && o.attempts >= 10 && worse(p.p50, o.p50)).then_some(day)
+        })
+        .collect();
+    let spike = c.spike_ms;
+    r.all =
+        all.finish_with(interval, w.now - from, online_in(&hours_online, zone, c, from, w.now, None), spike);
+    r.peak =
+        peak.finish_with(interval, ps, online_in(&hours_online, zone, c, from, w.now, Some(true)), spike);
+    r.off = off.finish_with(interval, os, online_in(&hours_online, zone, c, from, w.now, Some(false)), spike);
 
     // The comparison: the window against the one before it, at one
     // resolution for both. Single results for 24 h (both days are within the
@@ -524,12 +602,16 @@ pub fn analyse(
     if r.cmp_available {
         let (mut rec, mut prev, mut rec_p, mut prev_p) =
             (Slice::default(), Slice::default(), Slice::default(), Slice::default());
+        let mut rec_days: BTreeMap<String, Slice> = BTreeMap::new();
         let mut place = |ts: i64, f: &mut dyn FnMut(&mut Slice)| {
             let pk = local(zone, ts, cmp_hourly).is_some_and(|(_, h, _)| c.peak(h));
             if ts >= mid {
                 f(&mut rec);
                 if pk {
                     f(&mut rec_p);
+                }
+                if let Some(day) = date_of(ts) {
+                    f(rec_days.entry(day).or_default());
                 }
             } else {
                 f(&mut prev);
@@ -552,6 +634,13 @@ pub fn analyse(
         r.recent_peak = rec_p.finish(interval, rp, online_in(&hours_online, zone, c, mid, w.now, Some(true)));
         r.previous_peak =
             prev_p.finish(interval, pp, online_in(&hours_online, zone, c, prev_from, mid, Some(true)));
+        r.decline_days = rec_days
+            .into_iter()
+            .filter_map(|(day, d)| {
+                let d = d.finish(interval, 0, 0);
+                (d.attempts >= 10 && worse(d.p50, r.previous.p50)).then_some(day)
+            })
+            .collect();
     }
     r.approximate = approx;
     let heat = heat.then(|| {
@@ -772,6 +861,27 @@ mod tests {
     }
 
     #[test]
+    fn rare_spikes_are_counted_even_when_the_p95_does_not_move() {
+        let mut s = Slice::default();
+        for i in 0..1_000 {
+            // 2% of answers at 300 ms: far below the 5% the P95 would notice.
+            s.result(i, if i % 50 == 0 { 300 } else { 40 });
+        }
+        let n = s.finish_with(60, 60_000, 1_000, 50.0);
+        assert_eq!((n.p50, n.p95, n.spread), (Some(40.0), Some(40.0), Some(0.0)));
+        assert_eq!(n.spikes, Some(20), "at least P50 + max(50 ms, P50)");
+        let mut far = Slice::default();
+        for i in 0..100 {
+            far.result(i, if i % 10 == 0 { 300 } else { 200 });
+        }
+        assert_eq!(
+            far.finish_with(60, 6_000, 100, 50.0).spikes,
+            Some(0),
+            "300 ms is not double a 200 ms P50"
+        );
+    }
+
+    #[test]
     fn hours_keep_exact_counts_and_extremes_but_no_connection_percentile() {
         let mut s = Slice::default();
         let h = |ts, answered, lost, median, lo, hi| ProbeHour { ts, answered, lost, median, lo, hi };
@@ -928,6 +1038,9 @@ mod tests {
         assert_eq!(r["min"], 20);
         assert_eq!(r["p50_exact"], true);
         assert_eq!(r["online_minutes"], 120);
+        let node = &v(&body)["nodes"][a.to_string()];
+        assert!(node["peak_days"].is_array() && node["decline_days"].is_array());
+        assert_eq!(r["spikes"], 0);
         assert!(v(&body)["nodes"].get(b.to_string()).is_none(), "not assigned: not listed");
         // 30 days: hours, the folded one and the single results grouped the same way.
         let (_, body) = send("GET", &format!("/api/network?task={task}&range=30d"), "", true).await;

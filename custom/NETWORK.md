@@ -66,7 +66,11 @@ whose latency chart is unchanged, and to the probe settings (`/admin/ping`).
     logged at the moment it is noticed, results before that are excluded, and
     the page says so.
   - Edits made before this build cannot be traced, and the page says that
-    too.
+    too: the historical data cannot be confirmed to come from one target and
+    interval.
+- **Assignment changes are never recorded**, before or after this build. An
+  unassigned stretch reads as missing rounds, not failures, and the page says
+  so.
 
 ## 3. Peak hours
 
@@ -83,9 +87,11 @@ whose latency chart is unchanged, and to the probe settings (`/admin/ping`).
   failure rate, attempts and coverage, with the absolute ms and relative %
   change.
 - **Degradation is flagged only when both periods hold enough attempts** (≥ 30
-  each by default) **and** either:
+  each by default) **and** any of these holds:
   - P50 rises by ≥ **15 ms** and ≥ **20%**, so a 2 → 8 ms rise is not +300%
-    "degradation"; or
+    "degradation";
+  - **P95 rises by the same rule while P50 stays put** (tail degradation;
+    single results only);
   - the failure rate rises by ≥ **2** points with ≥ 5 peak failures.
 
   Wording: 「观察到高峰时段劣化…不能据此认定运营商拥塞或线路问题」.
@@ -101,8 +107,12 @@ whose latency chart is unchanged, and to the probe settings (`/admin/ping`).
   windows.
 - Peak-hour figures are compared too (本期高峰 / 上一期高峰), along with each
   period's attempts and coverage, so an incomplete period is visible.
-- "Decline" uses the degradation thresholds above and needs enough attempts in
-  both periods. Wording: 「仅为统计变化，不能据此推断线路变更、商家故障或攻击」.
+- "Decline" uses the degradation thresholds above, on P50, on P95 (the
+  hourly-median P95 from hours, labelled as such) or on the failure rate, and
+  needs enough attempts in both periods.
+- Without a recorded series start, the reason adds that pre-release target,
+  interval or assignment changes cannot be ruled out, so the periods may not
+  be fully comparable. The comparison section says the same. Wording: 「仅为统计变化，不能据此推断线路变更、商家故障或攻击」.
 
 ## 5. Indicators (`web-admin/src/lib/network.ts`, all thresholds editable)
 
@@ -112,17 +122,24 @@ The indicators are independent, so a node can carry several.
 |---|---|
 | 数据不足 | fewer than **100** attempts, or coverage below **60%** |
 | 连接失败较多 | failure rate ≥ **2%** and at least **5** failures |
-| 延迟波动较大 | single results: spread ≥ **20 ms** and ≥ **50%** of P50. Hours: hourly-median P95 − P50 by the same rule. When peak degradation is found, judged on off-peak only, so the evening rise is not counted twice |
+| 延迟波动较大 | Either rule: **intermittent spikes**, where ≥ **1%** of answers (and at least 5) are ≥ P50 + max(**50 ms**, P50); this catches spikes too rare to move the P95. Or spread ≥ **20 ms** and ≥ **50%** of P50; from hours, hourly-median P95 − P50 by the same rule. When peak degradation is found, both are judged on off-peak, so the evening rise is not counted twice, and spikes outside the peak still show |
 | 晚高峰劣化 | §3 |
 | 近期质量下降 | §4 |
-| 表现稳定 | enough data, none of the above, and single-result evidence |
+| 表现稳定 | enough data, none of the above, single-result evidence, **and fewer than 10% of the rounds owed while the node was online missing**. With more missing (for example, DNS overrunning 900 ms), the result is 「未见异常（证据有限）」 with that reason. Offline time is disclosed separately and is not counted as missing |
 | 未见异常（证据有限） | the same, from hourly summaries only: no connection P95 exists |
 
 - A distant node with a high but steady latency is never "unstable". Spread is
   judged against both an absolute and a relative threshold.
-- **Shared observation:** when ≥ **3** nodes on one target show peak
-  degradation, or recent decline, the page lists them. It says this does not
-  show the target or a provider at fault.
+- **Shared observation, with real temporal overlap:**
+  - Each node reports the local dates on which its own peak P50 exceeded its
+    off-peak P50 by both thresholds (`peak_days`, at least 10 rounds in each
+    period of the day), and the dates of this window whose P50 exceeded the
+    previous window's (`decline_days`).
+  - The page names a shared observation only when ≥ **3** flagged nodes were
+    degraded on the **same dates**: at least two common dates, or one for a
+    24-hour range. Nodes flagged on different days are not grouped.
+  - The wording names the dates and says it is a coincidence in time that
+    proves no cause, nor that the target or a provider is at fault.
 - Each indicator explains itself in the node's details.
 - **Asset context:**
   - monthly cost, expected recovery, net (Phase 7.1 rates, confirmed-free
@@ -196,3 +213,13 @@ the writer. No caching was added.
 - Results reusable by Phase 10 (reports and notifications) are the per-node
   slices of `network::analyse` and the indicators of `lib/network.ts`. Neither
   is wired to notifications in this phase.
+
+## 9. Final checks before release (2026-12-07)
+
+| Check | Result |
+|---|---|
+| Tail degradation with a steady P50 | **Fixed.** Peak and decline now also compare P95. Rare spikes (under 5%, invisible to the P95) are counted per slice and raise 延迟波动较大. A peak flag no longer hides off-peak spikes |
+| Missing rounds and DNS overruns | **Fixed.** 表现稳定 now requires fewer than 10% of online rounds to be missing; otherwise 「未见异常（证据有限）」 with the reason. Coverage, online time, missing-while-online and the failure rate stay separate figures |
+| Unknown pre-release identity | **Fixed (disclosure).** The target line, the comparison section and the decline reason all say when pre-release target, interval or assignment changes cannot be ruled out |
+| Shared observation needs overlap | **Fixed.** It requires common local dates (above) and names them |
+| Admin-only | **Verified.** All 9 analysis routes (network and resource) answer 401 to anonymous callers and to an invalid session, on a running hub and in the router tests |
