@@ -1663,8 +1663,12 @@ pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task):
     if !(Db::MIN_PROBE_INTERVAL..=3_600).contains(&task.interval) {
         return bad(&format!("间隔要在 {} 到 3600 秒之间", Db::MIN_PROBE_INTERVAL));
     }
+    // Enhanced fork: a changed target or interval starts a new series for the
+    // network analysis (src/network.rs).
+    let before = crate::network::before_save(&app, task.id);
     match app.db.save_ping_task(&task) {
         Ok(id) => {
+            crate::network::saved(&app, id, before, &task.target, task.interval);
             agent_ws::push_ping_tasks(&app, None);
             Json(json!({"id": id})).into_response()
         }

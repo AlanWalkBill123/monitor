@@ -39,7 +39,7 @@ const RANGES: [(&str, i64, bool); 4] =
 
 /// Analysis requests running at once. Each reads every node's window; a second
 /// pair waiting behind two would only queue the reader the charts also use.
-static GATE: Semaphore = Semaphore::const_new(2);
+pub(crate) static GATE: Semaphore = Semaphore::const_new(2);
 
 /// The setting holding thresholds and exclusions, edited on the page. Outside
 /// the settings API, which neither returns nor accepts it.

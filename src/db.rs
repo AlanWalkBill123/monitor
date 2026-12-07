@@ -860,6 +860,19 @@ const PING_HOURS: &str = "SELECT ts/?3, task_id, answered, lost, latency, lo, hi
 /// tier, which a chart the width of a screen cannot tell apart.
 pub const DETAIL_DAYS: i64 = 7;
 
+/// Enhanced fork: one hour of one probe from one node, as the network
+/// analysis reads it. `answered` and `lost` are exact counts; `median` is the
+/// median of that hour's answers, `lo` and `hi` their extremes.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProbeHour {
+    pub ts: i64,
+    pub answered: i64,
+    pub lost: i64,
+    pub median: Option<i64>,
+    pub lo: Option<i64>,
+    pub hi: Option<i64>,
+}
+
 /// Enhanced fork: one history row as the resource analysis reads it. A minute
 /// row has `minutes` 1; an hour has the minute rows it holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1451,6 +1464,103 @@ impl Db {
             each(sample(r)?);
         }
         Ok(())
+    }
+
+    // ---- Enhanced fork: probe history for the network analysis (src/network.rs) ----
+
+    /// Probe `task`'s single results from node `node` in `[from, to)`, oldest
+    /// first: a round trip in ms, or -1 for a round with no answer. Seeks by
+    /// the key `(node_id, ts, task_id)` on the read-only connection.
+    pub fn probe_rows(
+        &self,
+        node: i64,
+        task: i64,
+        from: i64,
+        to: i64,
+        mut each: impl FnMut(i64, i64),
+    ) -> Result<()> {
+        let reader = self.reader();
+        let mut stmt = reader.prepare_cached(
+            "SELECT ts, latency FROM ping_record WHERE node_id=?1 AND ts>=?2 AND ts<?3 AND task_id=?4 ORDER BY ts",
+        )?;
+        let mut rows = stmt.query(params![node, from, to, task])?;
+        while let Some(r) = rows.next()? {
+            each(r.get(0)?, r.get(1)?);
+        }
+        Ok(())
+    }
+
+    /// Probe `task`'s hours from node `node` in `[from, to)`: the folded
+    /// `ping_hour` rows before the watermark, and the single results after it
+    /// folded the same way here, so each hour counts once. Counts are exact;
+    /// the median is the hour's own.
+    pub fn probe_hours(&self, node: i64, task: i64, from: i64, to: i64) -> Result<Vec<ProbeHour>> {
+        let mut reader = self.reader();
+        let conn = reader.transaction()?;
+        let rolled = rolled(&conn)?.unwrap_or(i64::MIN);
+        let mut out = Vec::new();
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT ts, answered, lost, latency, lo, hi FROM ping_hour
+                 WHERE node_id=?1 AND ts>=?2 AND ts<MIN(?3, ?5) AND task_id=?4 ORDER BY ts",
+            )?;
+            let mut rows = stmt.query(params![node, from, to, task, rolled])?;
+            while let Some(r) = rows.next()? {
+                out.push(ProbeHour {
+                    ts: r.get(0)?,
+                    answered: r.get(1)?,
+                    lost: r.get(2)?,
+                    median: r.get(3)?,
+                    lo: r.get(4)?,
+                    hi: r.get(5)?,
+                });
+            }
+        }
+        let mut stmt = conn.prepare_cached(
+            "SELECT ts, latency FROM ping_record WHERE node_id=?1 AND ts>=MAX(?2, ?5) AND ts<?3 AND task_id=?4 ORDER BY ts",
+        )?;
+        let mut rows = stmt.query(params![node, from, to, task, rolled])?;
+        let mut hour: Option<(i64, Vec<i64>, i64)> = None;
+        let close = |h: (i64, Vec<i64>, i64), out: &mut Vec<ProbeHour>| {
+            let (ts, mut answers, lost) = h;
+            answers.sort_unstable();
+            let n = answers.len();
+            let median = (n > 0).then(|| (answers[(n - 1) / 2] + answers[n / 2]) / 2);
+            out.push(ProbeHour {
+                ts,
+                answered: n as i64,
+                lost,
+                median,
+                lo: answers.first().copied(),
+                hi: answers.last().copied(),
+            });
+        };
+        while let Some(r) = rows.next()? {
+            let (ts, latency): (i64, i64) = (r.get(0)?, r.get(1)?);
+            let start = ts.div_euclid(3_600) * 3_600;
+            if hour.as_ref().is_some_and(|h| h.0 != start) {
+                close(hour.take().expect("an open hour"), &mut out);
+            }
+            let h = hour.get_or_insert((start, Vec::new(), 0));
+            if latency >= 0 {
+                h.1.push(latency);
+            } else {
+                h.2 += 1;
+            }
+        }
+        if let Some(h) = hour {
+            close(h, &mut out);
+        }
+        Ok(out)
+    }
+
+    /// The probes assigned to each node now, by task.
+    pub fn probe_assignments(&self) -> Result<Vec<(i64, i64)>> {
+        let reader = self.reader();
+        let mut stmt =
+            reader.prepare_cached("SELECT task_id, node_id FROM ping_node ORDER BY task_id, node_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     /// Stores the GitHub allow list and drops the bindings of the logins it no

@@ -41,6 +41,8 @@ mod finance;
 mod recovery;
 // Enhanced fork: resource analysis over the stored history.
 mod analysis;
+// Enhanced fork: network analysis over the stored probe results.
+mod network;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -762,6 +764,10 @@ fn router(app: Shared) -> Router {
         .route("/api/analysis", get(analysis::list))
         .route("/api/analysis/config", get(analysis::get_config).put(analysis::put_config))
         .route("/api/analysis/{id}", get(analysis::one))
+        .route("/api/network", get(network::list))
+        .route("/api/network/targets", get(network::targets))
+        .route("/api/network/config", put(network::put_config))
+        .route("/api/network/{node}", get(network::one))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
