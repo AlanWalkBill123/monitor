@@ -110,6 +110,10 @@ with like:
   - CPU and memory: a fixed 0–100% scale.
   - Network: the node's own busiest cell. It shows throughput (bytes/s),
     labelled as relative to that node, never as a share of bandwidth.
+- **Colours (Phase 10):** four palettes shared with 网络分析 and kept per
+  browser. The default is green → yellow → orange → red; the original blue
+  is still offered. Each legend says 固定刻度 or 相对刻度. See
+  `custom/INSPECT.md`.
 - **Colour:** one-hue sequential blue in 6 bins, with separate light and dark
   steps.
 

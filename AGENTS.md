@@ -94,6 +94,21 @@ Only these features exist on top of upstream:
    probes, and share the Phase 8 gate. Agents and probe behaviour are
    unchanged. Design, semantics and limits: `custom/NETWORK.md`.
 
+8. **Automated inspection (`巡检报告`, `/admin/inspect`).** Daily and weekly
+   reports and sustained-anomaly alerts, built from the Phase 7.1–9 data and
+   rules and sent only through the configured notification channels
+   (`src/inspect.rs`):
+   - pending → active → recovered, with confirmation, cooldown and reminders;
+     unknown (offline, missing data) is never recovery;
+   - a persisted schedule in the hub's zone, with no backlog of missed
+     reports;
+   - bounded snapshots in `setting` rows (`inspect_*`, `inspect:`).
+
+   Everything is off by default, and every route is admin-only. The panel's
+   verdicts are ported to `src/verdict.rs` and held equal by
+   `custom/fixtures/verdicts.json`. The shared heatmap has four palettes
+   (`lib/palette.ts`). Design: `custom/INSPECT.md`.
+
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
 

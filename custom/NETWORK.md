@@ -210,6 +210,10 @@ the writer. No caching was added.
   missing rounds.
 - Target and interval edits made before this build cannot be traced.
 - Heatmaps under 4 weeks are marked as too thin to show a weekly pattern.
+- Heatmap scales (Phase 10):
+  - failure rate is a fixed 0–10% scale, with 10% and above darkest;
+  - median and spread stay relative to the node and are labelled so;
+  - the palettes are shared with 资源分析 (`custom/INSPECT.md`).
 - Results reusable by Phase 10 (reports and notifications) are the per-node
   slices of `network::analyse` and the indicators of `lib/network.ts`. Neither
   is wired to notifications in this phase.

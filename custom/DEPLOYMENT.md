@@ -229,6 +229,31 @@ settings.
     custom.6 detects the mismatch when it runs again, and starts that probe's
     series from that moment.
 
+- `v1.6.0-custom.6` → `v1.6.0-custom.7` (巡检报告, Phase 10) is a drop-in
+  image change:
+  - The schema stays 15, and nothing migrates.
+  - **Nothing is sent after the upgrade.** Daily and weekly reports and
+    anomaly alerts are all off until switched on in 巡检报告 → 设置.
+  - Reports and alerts go only to the channels under 通知. Check 设置 → 时区
+    first: reports run at their local time in the hub's zone (UTC when unset,
+    as for the collection summary).
+  - Use 预览 to see a report without sending it, then 发送测试 to check the
+    channel. The owner's WeChat webhook receives the event values
+    `report_daily`, `report_weekly` and `anomaly` through its existing
+    template.
+  - New `setting` rows: `inspect_config`, `inspect_state`, `inspect_alerts`,
+    `inspect:report:*` and `inspect:alert:*`, bounded by retention (well
+    under 1 MB at the defaults).
+  - The heatmap's default colours change to green → yellow → orange → red.
+    The former blue is one of the four choices, kept per browser.
+- **Rolling back from custom.7 to custom.6:** change the image in place.
+  - custom.6 ignores the new rows and does not expose them. Reports and
+    alerts stop while rolled back.
+  - On return, settings and stored reports are as they were. Missed reports
+    are not sent in arrears.
+  - An alert left open is re-evaluated: it recovers, or stays active with no
+    duplicate notice.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner
