@@ -66,7 +66,11 @@ pub struct Asset {
     pub free: bool,
     #[serde(default)]
     pub notes: String,
-    #[serde(default)]
+    /// Phase 7's single expected recovery. Read so that a record written by
+    /// custom.3 still parses, and moved into a recovery project by
+    /// [`crate::recovery::migrate`]; never written by this build, which keeps
+    /// the stored record readable by custom.3 after a rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<Recovery>,
     #[serde(default)]
     pub services: Vec<Service>,
@@ -113,13 +117,34 @@ fn yes() -> bool {
 /// Trims `text` and refuses it when it is longer than `max` characters or
 /// carries a control character; `lines` lets newlines through. The message
 /// names the field, never the value, which may be private.
-fn text(text: &mut String, max: usize, lines: bool, field: &str) -> Result<(), String> {
+pub(crate) fn text(text: &mut String, max: usize, lines: bool, field: &str) -> Result<(), String> {
     *text = text.trim().to_owned();
     if text.chars().count() > max {
         return Err(format!("{field}最多 {max} 个字"));
     }
     if text.chars().any(|c| c.is_control() && !(lines && matches!(c, '\n' | '\t'))) {
         return Err(format!("{field}不能含控制字符"));
+    }
+    Ok(())
+}
+
+/// An amount as entered: above 0, at most a billion, in cents. A third decimal
+/// would be stored, never shown, and silently drift every total.
+pub(crate) fn amount(amount: f64, field: &str) -> Result<f64, String> {
+    if !(amount.is_finite() && amount > 0.0 && amount <= MAX_AMOUNT) {
+        return Err(format!("{field}要大于 0，且不超过 10 亿"));
+    }
+    if ((amount * 100.0).round() - amount * 100.0).abs() > 1e-6 {
+        return Err(format!("{field}最多两位小数"));
+    }
+    Ok((amount * 100.0).round() / 100.0)
+}
+
+/// A currency code as `node.currency` holds one: three letters, upper case.
+pub(crate) fn currency(code: &mut String, field: &str) -> Result<(), String> {
+    *code = code.trim().to_ascii_uppercase();
+    if !(code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())) {
+        return Err(format!("{field}要填三个字母的代码，如 USD、CNY、HKD"));
     }
     Ok(())
 }
@@ -146,19 +171,8 @@ pub fn validate(mut a: Asset) -> Result<Asset, String> {
     text(&mut a.provider, MAX_PROVIDER, false, "商家")?;
     text(&mut a.notes, MAX_NOTES, true, "私有备注")?;
     if let Some(r) = &mut a.recovery {
-        if !(r.amount.is_finite() && r.amount > 0.0 && r.amount <= MAX_AMOUNT) {
-            return Err("回血金额要大于 0，且不超过 10 亿".into());
-        }
-        // Cents, as the node's price is entered: a third decimal would be
-        // stored, never shown and silently drift every total.
-        if ((r.amount * 100.0).round() - r.amount * 100.0).abs() > 1e-6 {
-            return Err("回血金额最多两位小数".into());
-        }
-        r.amount = (r.amount * 100.0).round() / 100.0;
-        r.currency = r.currency.trim().to_ascii_uppercase();
-        if !(r.currency.len() == 3 && r.currency.bytes().all(|b| b.is_ascii_uppercase())) {
-            return Err("回血货币要填三个字母的代码，如 USD、CNY、HKD".into());
-        }
+        r.amount = amount(r.amount, "回血金额")?;
+        currency(&mut r.currency, "回血货币")?;
         if !RECOVERY_CYCLES.contains(&r.cycle.as_str()) {
             return Err("回血周期只能是月、季、半年或年".into());
         }
@@ -188,7 +202,6 @@ struct Listed<'a> {
     intent: Intent,
     provider: &'a str,
     free: bool,
-    recovery: Option<&'a Recovery>,
     /// How many services the editor holds; their names stay there.
     services: usize,
     /// Whether there are private notes, for the same reason.
@@ -222,14 +235,17 @@ pub async fn list(_: Admin, State(app): State<Shared>) -> Response {
                 intent: a.intent,
                 provider: &a.provider,
                 free: a.free,
-                recovery: a.recovery.as_ref(),
                 services: a.services.len(),
                 notes: !a.notes.is_empty(),
             };
             (id.to_string(), listed)
         })
         .collect();
-    Json(json!({ "assets": out })).into_response()
+    let recovery = match crate::recovery::listed(&app) {
+        Ok(books) => books,
+        Err(e) => return fail(e),
+    };
+    Json(json!({ "assets": out, "recovery": recovery })).into_response()
 }
 
 /// `GET /api/assets/{id}`: node `id`'s whole record, the defaults when it has
@@ -255,6 +271,12 @@ pub async fn save(
     body: Result<Json<Asset>, JsonRejection>,
 ) -> Response {
     let Ok(Json(asset)) = body else { return answer(StatusCode::BAD_REQUEST, "资产数据格式不对") };
+    // A panel loaded before the upgrade still sends Phase 7's one recovery.
+    // Stored, it would come back as a second project on the next migration;
+    // dropped, the edit would be lost silently. Refused, with the reason.
+    if asset.recovery.is_some() {
+        return answer(StatusCode::CONFLICT, "面板已升级为多个回血项目，请刷新页面后再保存");
+    }
     let asset = match validate(asset) {
         Ok(asset) => asset,
         Err(message) => return answer(StatusCode::BAD_REQUEST, message),
@@ -273,6 +295,7 @@ pub fn forget(app: &crate::App, id: i64) {
     if let Err(e) = app.db.drop_node_record(PREFIX, id) {
         warn!("dropping the asset record of deleted node {id} failed: {e:#}");
     }
+    crate::recovery::forget(app, id);
 }
 
 #[cfg(test)]
@@ -416,7 +439,7 @@ mod tests {
         const MARK: &str = "PRIVATE-MARK<img src=x onerror=alert(1)>";
         let record = json!({
             "purposes": ["出租", "落地机"], "important": true, "intent": "drop", "provider": "Example",
-            "notes": MARK, "recovery": {"enabled": true, "amount": 3, "currency": "usd", "cycle": "monthly", "note": "RECOVERY-NOTE"},
+            "notes": MARK,
             "services": [{"name": "Vaultwarden", "note": MARK}]
         })
         .to_string();
@@ -443,7 +466,8 @@ mod tests {
         let (_, body) = send("GET", "/api/assets", "", true, "same-origin").await;
         let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let mine = &listed["assets"][kept.to_string()];
-        assert_eq!(mine["recovery"]["currency"], "USD");
+        assert_eq!(mine["purposes"], json!(["出租", "落地机"]));
+        assert!(mine.get("recovery").is_none(), "projects are listed beside the records");
         assert_eq!(
             (mine["notes"].clone(), mine["services"].clone()),
             (json!(true), json!(1)),
@@ -483,6 +507,16 @@ mod tests {
             send("PUT", &format!("/api/assets/{gone}"), r#"{"price":5}"#, true, "same-origin").await.0,
             StatusCode::BAD_REQUEST
         );
+        // A panel from before the upgrade, still sending Phase 7's one recovery.
+        let (status, body) = send(
+            "PUT",
+            &format!("/api/assets/{gone}"),
+            r#"{"recovery":{"enabled":true,"amount":3,"currency":"USD","cycle":"monthly"}}"#,
+            true,
+            "same-origin",
+        )
+        .await;
+        assert_eq!((status, body.contains("刷新")), (StatusCode::CONFLICT, true));
 
         // Nowhere else: the public and admin node lists, the live frames' source, settings.
         for (path, admin) in [("/api/nodes", false), ("/api/nodes", true), ("/api/settings", true)] {
@@ -521,7 +555,7 @@ mod tests {
         assert_eq!(app.db.get(&format!("{PREFIX}{kept}")), None);
         app.db.set(&format!("{PREFIX}4242"), "{}").unwrap();
         let (_, body) = send("GET", "/api/assets", "", true, "same-origin").await;
-        assert_eq!(body, r#"{"assets":{}}"#);
+        assert_eq!(body, r#"{"assets":{},"recovery":{}}"#);
         assert_eq!(
             send("PUT", &format!("/api/assets/{gone}"), "{}", true, "same-origin").await.0,
             StatusCode::OK

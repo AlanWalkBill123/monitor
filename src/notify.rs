@@ -275,6 +275,12 @@ impl Channel {
     }
 }
 
+/// Enhanced fork: whether any channel is configured, for the collection digest
+/// (`recovery::digest`), which follows the expiry digest's rules.
+pub fn configured(app: &App) -> bool {
+    !channels(app).is_empty()
+}
+
 fn channels(app: &App) -> Vec<Channel> {
     let mut out = Vec::new();
     if let (Some(token), Some(chat)) =

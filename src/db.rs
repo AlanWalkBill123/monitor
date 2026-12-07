@@ -1310,9 +1310,53 @@ impl Db {
         Ok(stored)
     }
 
+    /// Drops every `<prefix><id>` row whose node no longer exists.
+    pub fn sweep_node_records(&self, prefix: &str) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM setting WHERE key >= ?1 AND key < ?2
+             AND CAST(substr(key, ?3) AS INTEGER) NOT IN (SELECT id FROM node)",
+            params![prefix, prefix_end(prefix), prefix.len() as i64 + 1],
+        )?)
+    }
+
     pub fn drop_node_record(&self, prefix: &str, id: i64) -> Result<()> {
         self.conn().execute("DELETE FROM setting WHERE key = ?1", [format!("{prefix}{id}")])?;
         Ok(())
+    }
+
+    /// Node `id`'s records under each of `prefixes`, handed to `edit` and
+    /// written back where it changed them (`None` deletes), all in one
+    /// transaction under the writer lock: a read-check-write such as
+    /// confirming a payment cannot interleave with another. `None` when the
+    /// node does not exist, and nothing is written then.
+    pub fn edit_node_records<T>(
+        &self,
+        id: i64,
+        prefixes: &[&str],
+        edit: impl FnOnce(&mut [Option<String>]) -> T,
+    ) -> Result<Option<T>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let exists: bool =
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM node WHERE id = ?1)", [id], |r| r.get(0))?;
+        if !exists {
+            return Ok(None);
+        }
+        let keys: Vec<String> = prefixes.iter().map(|p| format!("{p}{id}")).collect();
+        let before = keys.iter().map(|k| setting(&tx, k)).collect::<Result<Vec<_>>>()?;
+        let mut after = before.clone();
+        let out = edit(&mut after);
+        for ((key, old), new) in keys.iter().zip(&before).zip(&after) {
+            match new {
+                Some(value) if old.as_ref() != Some(value) => put_setting(&tx, key, value)?,
+                None if old.is_some() => {
+                    tx.execute("DELETE FROM setting WHERE key = ?1", [key])?;
+                }
+                _ => {}
+            }
+        }
+        tx.commit()?;
+        Ok(Some(out))
     }
 
     /// Stores the GitHub allow list and drops the bindings of the logins it no

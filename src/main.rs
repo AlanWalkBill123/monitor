@@ -36,6 +36,9 @@ mod zone;
 mod windows_install;
 // Enhanced fork: asset records (purpose, recovery, renewal intention).
 mod assets;
+// Enhanced fork: recovery projects and payments; base currency and rates.
+mod finance;
+mod recovery;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -645,7 +648,14 @@ async fn run() -> Result<()> {
     if let Err(e) = notify::unpin_default_text(&app) {
         warn!("clearing a Telegram text stored as the default failed: {e:#}");
     }
+    // Enhanced fork: before serving, so the panel never sees a Phase 7
+    // recovery that is about to become a project.
+    if let Err(e) = recovery::migrate(&app) {
+        warn!("moving recoveries into projects failed: {e:#}");
+    }
     tokio::spawn(housekeeping(app.clone()));
+    // Enhanced fork: exchange rates, fetched only once switched on.
+    tokio::spawn(finance::run(app.clone()));
     tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
@@ -741,6 +751,12 @@ fn router(app: Shared) -> Router {
         // Enhanced fork: asset records, admin only.
         .route("/api/assets", get(assets::list))
         .route("/api/assets/{id}", get(assets::one).put(assets::save))
+        .route("/api/assets/config", get(finance::get_config).put(finance::put_config))
+        .route("/api/assets/rates/refresh", post(finance::refresh))
+        .route("/api/assets/payments", get(recovery::received))
+        .route("/api/assets/{id}/recovery", get(recovery::book).put(recovery::save))
+        .route("/api/assets/{id}/recovery/{pid}/payments", post(recovery::receive))
+        .route("/api/assets/{id}/payments/{pay}", put(recovery::amend).delete(recovery::remove))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
@@ -1071,6 +1087,15 @@ async fn housekeeping(app: Shared) {
             Ok(Some(note)) => notify::send(&app, note),
             Ok(None) => {}
             Err(e) => warn!("expiry digest failed: {e:#}"),
+        }
+        // Enhanced fork: Phase 7 recoveries into projects, then the collections due.
+        if let Err(e) = recovery::migrate(&app) {
+            warn!("moving recoveries into projects failed: {e:#}");
+        }
+        match recovery::digest(&app, Utc::now()) {
+            Ok(Some(note)) => notify::send(&app, note),
+            Ok(None) => {}
+            Err(e) => warn!("collection digest failed: {e:#}"),
         }
         let hour = Utc::now().timestamp().div_euclid(3_600);
         if folded.replace(hour) == Some(hour) {
