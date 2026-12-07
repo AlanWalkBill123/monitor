@@ -220,10 +220,21 @@ fn parse(id: i64, raw: &str) -> Option<Asset> {
 /// `GET /api/assets`: every stored record in its listed form, by node id.
 /// Nodes without one are absent and have the defaults.
 pub async fn list(_: Admin, State(app): State<Shared>) -> Response {
-    let rows = match app.db.node_records(PREFIX) {
+    let mut rows = match app.db.node_records(PREFIX) {
         Ok(rows) => rows,
         Err(e) => return fail(e),
     };
+    // A Phase 7 backup restored into the running hub: its recoveries become
+    // projects now rather than at the next housekeeping pass.
+    if rows.iter().any(|(_, raw)| raw.contains("\"recovery\"")) {
+        if let Err(e) = crate::recovery::migrate(&app) {
+            return fail(e);
+        }
+        rows = match app.db.node_records(PREFIX) {
+            Ok(rows) => rows,
+            Err(e) => return fail(e),
+        };
+    }
     let parsed: Vec<(i64, Asset)> =
         rows.iter().filter_map(|(id, raw)| Some((*id, parse(*id, raw)?))).collect();
     let out: BTreeMap<String, Listed> = parsed

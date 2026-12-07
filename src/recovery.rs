@@ -15,8 +15,10 @@
 //! - **outstanding**: a due date that has passed without a confirmation;
 //! - **received**: the payment records, as confirmed, in the currency received.
 //!
-//! Storage: one `setting` row per node, `asset:recv:<id>`, holding its
-//! [`Book`] (projects and payments). Kept out of the node's main record
+//! Storage: two `setting` rows per node, `asset:recv:<id>` with its projects
+//! and `asset:pay:<id>` with its payments, written together in one
+//! transaction. Apart so that the asset list, which needs every node's
+//! projects, never parses payment histories. Both are kept out of the node's main record
 //! (`asset:node:<id>`) so that the main record stays exactly what custom.3
 //! reads: rolled back, custom.3 shows the node's purposes and notes, ignores
 //! the projects, and a save there cannot erase them. Admin-only like every
@@ -41,6 +43,8 @@ use crate::{App, Shared};
 
 /// The `setting` key of node `id`'s book is this followed by the id.
 pub const PREFIX: &str = "asset:recv:";
+/// The `setting` key of node `id`'s payments.
+pub const PAY_PREFIX: &str = "asset:pay:";
 
 const MAX_PROJECTS: usize = 20;
 /// A monthly project confirmed for 80 years. Far beyond any VPS; it bounds the
@@ -69,8 +73,17 @@ pub struct Book {
     pub version: u64,
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// Stored in the node's `asset:pay:` row, not with the projects.
     #[serde(default)]
     pub payments: Vec<Payment>,
+}
+
+/// What the `asset:pay:` row holds.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Ledger {
+    #[serde(default)]
+    payments: Vec<Payment>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -111,6 +124,10 @@ pub struct Project {
     pub status: Status,
     #[serde(default)]
     pub notes: String,
+    /// The latest payment date recorded for it, kept by the hub so the list
+    /// need not read the payments. What the panel sends is ignored.
+    #[serde(default)]
+    pub last_paid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -233,6 +250,7 @@ fn validate_projects(mut projects: Vec<Project>, stored: &[Project]) -> Result<V
             return Err(format!("提前提醒最多 {MAX_LEAD} 天"));
         }
         let old = stored.iter().find(|s| s.id == p.id);
+        p.last_paid = old.and_then(|o| o.last_paid.clone());
         match p.due.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             None => {
                 p.due = None;
@@ -458,13 +476,32 @@ pub fn correct(
     Ok(out)
 }
 
-/// Parses a stored book; an unreadable one reads as empty with a warning, its
+/// Parses a stored row; an unreadable one reads as empty with a warning, its
 /// content unlogged, as an unreadable asset record does.
-fn parse(id: i64, raw: &str) -> Book {
+fn parse<T: Default + for<'de> Deserialize<'de>>(id: i64, raw: &str) -> T {
     serde_json::from_str(raw).unwrap_or_else(|_| {
-        warn!("recovery book of node {id} is unreadable; shown as empty");
-        Book::default()
+        warn!("recovery row of node {id} is unreadable; shown as empty");
+        T::default()
     })
+}
+
+/// A node's book from its two rows, `[projects, payments]`.
+fn load(id: i64, rows: &[Option<String>]) -> Book {
+    let mut book: Book = rows[0].as_deref().map(|raw| parse(id, raw)).unwrap_or_default();
+    let ledger: Ledger = rows[1].as_deref().map(|raw| parse(id, raw)).unwrap_or_default();
+    book.payments = ledger.payments;
+    book
+}
+
+/// The two rows for `book`, each project's `last_paid` brought up to date.
+fn store(book: &mut Book, rows: &mut [Option<String>]) {
+    for p in &mut book.projects {
+        p.last_paid = book.payments.iter().filter(|x| x.project == p.id).map(|x| x.paid_on.clone()).max();
+    }
+    let projects = json!({ "version": book.version, "projects": book.projects });
+    rows[0] = Some(projects.to_string());
+    rows[1] = (!book.payments.is_empty() || rows[1].is_some())
+        .then(|| json!({ "payments": book.payments }).to_string());
 }
 
 /// Every node's book, for the asset list. Free text (project notes, payment
@@ -475,13 +512,12 @@ pub fn listed(app: &App) -> anyhow::Result<BTreeMap<String, serde_json::Value>> 
     Ok(rows
         .iter()
         .map(|(id, raw)| {
-            let book = parse(*id, raw);
+            let book: Book = parse(*id, raw);
             let projects: Vec<_> = book
                 .projects
                 .iter()
                 .map(|p| {
-                    let last =
-                        book.payments.iter().filter(|x| x.project == p.id).map(|x| x.paid_on.as_str()).max();
+                    let last = &p.last_paid;
                     json!({
                         "id": p.id, "name": p.name, "counterparty": p.counterparty, "amount": p.amount,
                         "currency": p.currency, "cycle": p.cycle, "due": p.due, "anchor": p.anchor,
@@ -501,10 +537,10 @@ fn missing_node() -> Response {
 /// Edits node `id`'s book under the writer lock. `edit` sees the stored book
 /// and leaves it unwritten by returning a refusal.
 fn edit<T>(app: &App, id: i64, edit: impl FnOnce(&mut Book) -> Result<T, Refusal>) -> Result<T, Refusal> {
-    let done = app.db.edit_node_records(id, &[PREFIX], |rows| {
-        let mut book = rows[0].as_deref().map(|raw| parse(id, raw)).unwrap_or_default();
+    let done = app.db.edit_node_records(id, &[PREFIX, PAY_PREFIX], |rows| {
+        let mut book = load(id, rows);
         let out = edit(&mut book)?;
-        rows[0] = Some(serde_json::to_string(&book).expect("a book serializes"));
+        store(&mut book, rows);
         Ok(out)
     });
     match done {
@@ -525,9 +561,10 @@ pub async fn book(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> R
         Ok(None) => return missing_node(),
         Err(e) => return fail(e),
     }
-    match app.db.lookup(&format!("{PREFIX}{id}")) {
-        Ok(raw) => Json(json!({ "book": raw.map(|r| parse(id, &r)).unwrap_or_default() })).into_response(),
-        Err(e) => fail(e),
+    let rows = [app.db.lookup(&format!("{PREFIX}{id}")), app.db.lookup(&format!("{PAY_PREFIX}{id}"))];
+    match rows {
+        [Ok(a), Ok(b)] => Json(json!({ "book": load(id, &[a, b]) })).into_response(),
+        [Err(e), _] | [_, Err(e)] => fail(e),
     }
 }
 
@@ -629,14 +666,14 @@ pub async fn received(_: Admin, State(app): State<Shared>, Query(r): Query<Range
     if from > to || (to - from).num_days() > 400 {
         return answer(StatusCode::BAD_REQUEST, "一次最多查询 400 天");
     }
-    let rows = match app.db.node_records(PREFIX) {
+    let rows = match app.db.node_records(PAY_PREFIX) {
         Ok(rows) => rows,
         Err(e) => return fail(e),
     };
     let (from, to) = (from.to_string(), to.to_string());
     let mut out = Vec::new();
     for (id, raw) in &rows {
-        for p in parse(*id, raw).payments {
+        for p in parse::<Ledger>(*id, raw).payments {
             if p.paid_on >= from && p.paid_on <= to {
                 out.push(json!({
                     "node": id, "id": p.id, "project": p.project, "project_name": p.project_name,
@@ -651,8 +688,10 @@ pub async fn received(_: Admin, State(app): State<Shared>, Query(r): Query<Range
 
 /// Called once a node is deleted, with its asset record.
 pub fn forget(app: &App, id: i64) {
-    if let Err(e) = app.db.drop_node_record(PREFIX, id) {
-        warn!("dropping the recovery book of deleted node {id} failed: {e:#}");
+    for prefix in [PREFIX, PAY_PREFIX] {
+        if let Err(e) = app.db.drop_node_record(prefix, id) {
+            warn!("dropping the recovery records of deleted node {id} failed: {e:#}");
+        }
     }
 }
 
@@ -666,6 +705,7 @@ pub fn forget(app: &App, id: i64) {
 pub fn migrate(app: &App) -> anyhow::Result<usize> {
     // Books of nodes deleted by a build that did not know of them.
     app.db.sweep_node_records(PREFIX)?;
+    app.db.sweep_node_records(PAY_PREFIX)?;
     let mut moved = 0;
     for (id, raw) in app.db.node_records(assets::PREFIX)? {
         // Cheap test first: almost every pass finds nothing.
@@ -678,7 +718,7 @@ pub fn migrate(app: &App) -> anyhow::Result<usize> {
                 return false;
             };
             let Some(old) = asset.recovery.take() else { return false };
-            let mut book = rows[1].as_deref().map(|raw| parse(id, raw)).unwrap_or_default();
+            let mut book: Book = rows[1].as_deref().map(|raw| parse(id, raw)).unwrap_or_default();
             let note = old.note.trim();
             book.projects.push(Project {
                 id: new_id("p"),
@@ -692,10 +732,11 @@ pub fn migrate(app: &App) -> anyhow::Result<usize> {
                 lead: None,
                 status: if old.enabled { Status::Active } else { Status::Paused },
                 notes: note.to_owned(),
+                last_paid: None,
             });
             book.version += 1;
             rows[0] = Some(serde_json::to_string(&asset).expect("an asset serializes"));
-            rows[1] = Some(serde_json::to_string(&book).expect("a book serializes"));
+            rows[1] = Some(json!({ "version": book.version, "projects": book.projects }).to_string());
             true
         })?;
         if done == Some(true) {
@@ -750,7 +791,7 @@ pub fn digest(app: &App, now: DateTime<impl TimeZone>) -> anyhow::Result<Option<
     let mut items: Vec<(NaiveDate, i64, String)> = Vec::new();
     let mut unset = 0;
     for (id, raw) in app.db.node_records(PREFIX)? {
-        for p in parse(id, &raw).projects {
+        for p in parse::<Book>(id, &raw).projects {
             if p.status == Status::Active && p.due.is_none() {
                 unset += 1;
             }
@@ -1209,7 +1250,7 @@ mod tests {
         );
 
         // A backup carries the book; deleting the node deletes it; another node's book is untouched.
-        app.db.set(&format!("{PREFIX}{other}"), r#"{"version":1,"projects":[],"payments":[]}"#).unwrap();
+        app.db.set(&format!("{PREFIX}{other}"), r#"{"version":1,"projects":[]}"#).unwrap();
         let backup = dir.join("backup.db");
         app.db.backup_into(backup.to_str().unwrap()).unwrap();
         let restored = Db::open(dir.join("other.db").to_str().unwrap()).unwrap();
@@ -1218,6 +1259,7 @@ mod tests {
         assert_eq!(restored.node_records(PREFIX).unwrap().len(), 2);
         assert_eq!(send("DELETE", &format!("/api/nodes/{id}"), "", true).await.0, StatusCode::OK);
         assert_eq!(app.db.get(&format!("{PREFIX}{id}")), None);
+        assert_eq!(app.db.get(&format!("{PAY_PREFIX}{id}")), None, "payments go with the node");
         assert!(app.db.get(&format!("{PREFIX}{other}")).is_some());
         // An orphan left by a build that did not know of books is swept.
         app.db.set(&format!("{PREFIX}4242"), "{}").unwrap();
