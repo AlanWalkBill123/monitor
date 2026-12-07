@@ -1,10 +1,11 @@
-import { ArrowUpCircle, Bell, Database, Gauge, LayoutDashboard, Palette, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
+import { Activity, ArrowUpCircle, Bell, Database, Gauge, LayoutDashboard, Palette, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, type Node, outdatedAgents } from "@/lib/api"
 import { linuxNodes, outdatedWindows } from "@/lib/windows"
 import { Analysis } from "@/pages/Analysis"
 import { Assets } from "@/pages/Assets"
+import { Network } from "@/pages/Network"
 import { Dashboard } from "@/pages/Dashboard"
 import { Data } from "@/pages/Data"
 import { Nodes } from "@/pages/Nodes"
@@ -25,6 +26,8 @@ const ADMIN_SECTIONS = [
   { path: "/admin/assets", label: "资产管理", icon: Wallet },
   // Enhanced fork: what the stored history says about each node's use.
   { path: "/admin/analysis", label: "资源分析", icon: Gauge },
+  // Enhanced fork: what the stored probe results say about each node's network.
+  { path: "/admin/network", label: "网络分析", icon: Activity },
   { path: "/admin/ping", label: "延迟", icon: Radio },
   { path: "/admin/notify", label: "通知", icon: Bell },
   { path: "/admin/data", label: "数据", icon: Database },
@@ -104,6 +107,8 @@ export function Admin({
           <Assets nodes={nodes} refresh={refresh} />
         ) : path === "/admin/analysis" ? (
           <Analysis nodes={nodes} />
+        ) : path === "/admin/network" ? (
+          <Network nodes={nodes} />
         ) : path === "/admin/ping" ? (
           <Ping nodes={nodes} />
         ) : path === "/admin/notify" ? (

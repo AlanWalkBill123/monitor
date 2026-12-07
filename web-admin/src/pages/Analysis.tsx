@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight, CircleAlert, ExternalLink, RefreshCw, Slider
 import { toast } from "sonner"
 
 import { Field, Segments } from "@/components/common"
+import { HeatGrid, offsetLabel } from "@/components/HeatGrid"
 import { NodeSearch, searchNodes } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -543,17 +544,6 @@ function Section({ title, note, rows }: { title: string; note?: string; rows: [s
 
 // ---- heatmap ----
 
-// One hue, light to dark (dataviz sequential blue), six bins; dark mode uses
-// its own steps so that near zero recedes toward the dark surface.
-const BINS = [
-  "bg-[#cce3fd] dark:bg-[#0e3d7e]",
-  "bg-[#9dc8f7] dark:bg-[#1757ac]",
-  "bg-[#6aabf1] dark:bg-[#2370cd]",
-  "bg-[#338ced] dark:bg-[#338ced]",
-  "bg-[#2370cd] dark:bg-[#6aabf1]",
-  "bg-[#0f4a96] dark:bg-[#b6d5f8]",
-]
-const WEEK = ["一", "二", "三", "四", "五", "六", "日"]
 type Metric = "cpu" | "mem" | "net"
 
 function Heatmaps({ h, zone, days, hourly, hasMem }: { h: Heatmap; zone: { name: string; offset: number }; days: number; hourly: boolean; hasMem: boolean }) {
@@ -561,12 +551,6 @@ function Heatmaps({ h, zone, days, hourly, hasMem }: { h: Heatmap; zone: { name:
   const values = h[metric]
   // CPU and memory on a fixed 0–100% scale; network relative to this node's busiest cell, labelled as such.
   const max = metric === "net" ? Math.max(0, ...values.flat().map((v) => v ?? 0)) : 100
-  const expected = expectedCellMinutes(days)
-  const label = (v: number) => (metric === "net" ? rate(v) : `${v.toFixed(1)}%`)
-  const offset = `UTC${zone.offset < 0 ? "-" : "+"}${String(Math.floor(Math.abs(zone.offset) / 3600)).padStart(2, "0")}:${String(Math.abs(zone.offset) % 3600 / 60).padStart(2, "0")}`
-  const edges = metric === "net"
-    ? BINS.map((_, i) => (max * (i + 1)) / BINS.length)
-    : BINS.map((_, i) => ((i + 1) * 100) / BINS.length)
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-3">
@@ -577,47 +561,22 @@ function Heatmaps({ h, zone, days, hourly, hasMem }: { h: Heatmap; zone: { name:
           onPick={setMetric}
         />
         <span className="text-xs text-muted-foreground">
-          时区：{zone.name || "hub 系统时区"}（当前 {offset}）
+          时区：{zone.name || "hub 系统时区"}（当前 {offsetLabel(zone.offset)}）
           {days < 28 && " · 范围少于 4 周，每格只有一两次观测，不足以说明规律"}
           {h.approximate && " · 时区不是整点偏移，小时汇总按起始时刻计入，属近似"}
         </span>
       </div>
-      <div className="overflow-x-auto">
-        <div className="grid min-w-[560px] grid-cols-[1.5rem_repeat(24,minmax(0,1fr))] gap-0.5 text-[10px]">
-          <span />
-          {Array.from({ length: 24 }, (_, i) => <span key={i} className="tnum text-center text-muted-foreground">{i % 3 === 0 ? i : ""}</span>)}
-          {WEEK.map((d, di) => (
-            <Fragment key={d}>
-              <span className="text-muted-foreground">{d}</span>
-              {Array.from({ length: 24 }, (_, hi) => {
-                const v = values[di]?.[hi] ?? null
-                const m = h.minutes[di]?.[hi] ?? 0
-                const thin = m > 0 && m < expected * 0.5
-                const bin = v === null ? -1 : Math.min(BINS.length - 1, edges.findIndex((e) => v <= e + 1e-9) === -1 ? BINS.length - 1 : edges.findIndex((e) => v <= e + 1e-9))
-                const title = `星期${d} ${hi}:00–${hi + 1}:00 · ${v === null ? "无数据" : label(v)} · ${m} 分钟记录${thin ? "（样本少）" : ""}`
-                return (
-                  <span
-                    key={hi}
-                    title={title}
-                    aria-label={title}
-                    className={`h-5 rounded-[3px] ${v === null ? "border border-dashed border-border bg-transparent" : BINS[bin]} ${thin ? "outline-1 outline-offset-[-3px] outline-dotted outline-foreground/60" : ""}`}
-                  />
-                )
-              })}
-            </Fragment>
-          ))}
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1">
-          {metric === "net" ? "0" : "0%"}
-          {BINS.map((b) => <span key={b} className={`inline-block h-3 w-4 rounded-[2px] ${b}`} />)}
-          {metric === "net" ? `${rate(max)}（本节点最忙的格子，接收+发送）` : "100%"}
-        </span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-4 rounded-[2px] border border-dashed" /> 无数据（不是 0）</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-3 w-4 rounded-[2px] bg-[#9dc8f7] outline-1 outline-offset-[-3px] outline-dotted outline-foreground/60 dark:bg-[#1757ac]" /> 样本少</span>
-        <span>每格为该时段{hourly ? "小时汇总" : "分钟记录"}的加权平均{metric === "net" ? "吞吐，不是带宽占用率" : ""}</span>
-      </div>
+      <HeatGrid
+        values={values}
+        counts={h.minutes}
+        thin={expectedCellMinutes(days) * 0.5}
+        max={max}
+        format={(v) => (metric === "net" ? rate(v) : `${v.toFixed(1)}%`)}
+        countLabel="分钟记录"
+        lowLabel={metric === "net" ? "0" : "0%"}
+        highLabel={metric === "net" ? `${rate(max)}（本节点最忙的格子，接收+发送）` : "100%"}
+        note={`每格为该时段${hourly ? "小时汇总" : "分钟记录"}的加权平均${metric === "net" ? "吞吐，不是带宽占用率" : ""}`}
+      />
     </div>
   )
 }
