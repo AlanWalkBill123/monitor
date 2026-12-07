@@ -860,6 +860,27 @@ const PING_HOURS: &str = "SELECT ts/?3, task_id, answered, lost, latency, lo, hi
 /// tier, which a chart the width of a screen cannot tell apart.
 pub const DETAIL_DAYS: i64 = 7;
 
+/// Enhanced fork: one history row as the resource analysis reads it. A minute
+/// row has `minutes` 1; an hour has the minute rows it holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reading {
+    pub ts: i64,
+    pub minutes: i64,
+    /// Mean busy percent of the whole machine.
+    pub cpu: f64,
+    /// Highest per-report CPU percent the agent measured.
+    pub cpu_max: f64,
+    /// Mean bytes in use (MemTotal minus MemAvailable on Linux).
+    pub mem_used: i64,
+    pub disk_used: i64,
+    /// Mean bytes per second from the kernel counters.
+    pub net_rx: i64,
+    pub net_tx: i64,
+    /// Highest per-report rate.
+    pub net_rx_max: i64,
+    pub net_tx_max: i64,
+}
+
 /// The longest history a hub keeps. A year spans the longest billing cycle the
 /// panel records, so a machine paid annually can be judged over a whole term.
 /// At 100 nodes with four probes the hourly tier holds about 145 MiB for it,
@@ -1357,6 +1378,79 @@ impl Db {
         }
         tx.commit()?;
         Ok(Some(out))
+    }
+
+    // ---- Enhanced fork: history for the resource analysis (src/analysis.rs) ----
+
+    /// Each node's id and creation time, for telling a new node from a missing
+    /// history.
+    pub fn node_created(&self) -> Result<Vec<(i64, i64)>> {
+        let reader = self.reader();
+        let mut stmt = reader.prepare_cached("SELECT id, created_at FROM node ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Node `node`'s history since `since`, oldest first, at one resolution:
+    /// minute rows, or hours. An hour is the folded `metric_hour` row before the
+    /// watermark and the minute rows after it grouped the same way, as the
+    /// charts read them, so every hour of the window counts once. Peaks are the
+    /// stored peaks (`cpu_max`, `net_*_max`), never a mean.
+    ///
+    /// On the read-only connection, in one snapshot: agents' writes go on
+    /// meanwhile. Seeks by `(node_id, ts)`, so the cost is the rows returned.
+    pub fn analysis_rows(
+        &self,
+        node: i64,
+        since: i64,
+        hourly: bool,
+        mut each: impl FnMut(Reading),
+    ) -> Result<()> {
+        let mut reader = self.reader();
+        let conn = reader.transaction()?;
+        let sample = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Reading> {
+            Ok(Reading {
+                ts: r.get(0)?,
+                minutes: r.get(1)?,
+                cpu: r.get(2)?,
+                cpu_max: r.get(3)?,
+                mem_used: r.get(4)?,
+                disk_used: r.get(5)?,
+                net_rx: r.get(6)?,
+                net_tx: r.get(7)?,
+                net_rx_max: r.get(8)?,
+                net_tx_max: r.get(9)?,
+            })
+        };
+        if !hourly {
+            let mut stmt = conn.prepare_cached(
+                "SELECT ts, 1, cpu, MAX(cpu, cpu_max), mem_used, disk_used, net_rx, net_tx,
+                        MAX(net_rx, net_rx_max), MAX(net_tx, net_tx_max)
+                 FROM metric WHERE node_id=?1 AND ts>=?2 ORDER BY ts",
+            )?;
+            let mut rows = stmt.query(params![node, since])?;
+            while let Some(r) = rows.next()? {
+                each(sample(r)?);
+            }
+            return Ok(());
+        }
+        let rolled = rolled(&conn)?.unwrap_or(i64::MIN);
+        let mut stmt = conn.prepare_cached(
+            "SELECT ts, minutes, cpu, cpu_max, mem_used, disk_used, net_rx, net_tx, net_rx_max, net_tx_max
+             FROM metric_hour WHERE node_id=?1 AND ts>=?2 AND ts<?3
+             UNION ALL
+             SELECT (ts/3600)*3600, COUNT(*), AVG(cpu), MAX(MAX(cpu, cpu_max)), CAST(AVG(mem_used) AS INTEGER),
+                    CAST(AVG(disk_used) AS INTEGER), CAST(AVG(net_rx) AS INTEGER), CAST(AVG(net_tx) AS INTEGER),
+                    MAX(MAX(net_rx, net_rx_max)), MAX(MAX(net_tx, net_tx_max))
+             FROM metric WHERE node_id=?1 AND ts>=MAX(?2, ?3, (SELECT MAX(ts) FROM metric WHERE node_id=?1) - ?4)
+             GROUP BY ts/3600
+             ORDER BY 1",
+        )?;
+        let mut rows = stmt.query(params![node, since, rolled, DETAIL_DAYS * 86_400])?;
+        while let Some(r) = rows.next()? {
+            each(sample(r)?);
+        }
+        Ok(())
     }
 
     /// Stores the GitHub allow list and drops the bindings of the logins it no

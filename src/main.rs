@@ -39,6 +39,8 @@ mod assets;
 // Enhanced fork: recovery projects and payments; base currency and rates.
 mod finance;
 mod recovery;
+// Enhanced fork: resource analysis over the stored history.
+mod analysis;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -757,6 +759,9 @@ fn router(app: Shared) -> Router {
         .route("/api/assets/{id}/recovery", get(recovery::book).put(recovery::save))
         .route("/api/assets/{id}/recovery/{pid}/payments", post(recovery::receive))
         .route("/api/assets/{id}/payments/{pay}", put(recovery::amend).delete(recovery::remove))
+        .route("/api/analysis", get(analysis::list))
+        .route("/api/analysis/config", get(analysis::get_config).put(analysis::put_config))
+        .route("/api/analysis/{id}", get(analysis::one))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
