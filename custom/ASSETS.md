@@ -1,0 +1,366 @@
+# VPS asset management (Phase 7) and the analytics roadmap (Phases 8–10)
+
+Status: Phase 7 is implemented on `feat/asset-management` and waiting for review.
+Phases 8–10 below are design only.
+
+Legend:
+- **[C]** confirmed by reading this repository's source
+- **[A]** assumption that still has to be verified
+- **[R]** recommendation
+
+## 1. Starting point
+
+| | State on 2026-12-06 |
+|---|---|
+| Hub `custom` | `9d16b15`, released as `custom-v1.6.0.2` / `v1.6.0-custom.2` |
+| Upstream baseline | `v1.6.0` (`c08d61f`). `upstream/main` has no commits after it, and no newer release exists |
+| Agent | `custom` on upstream `v1.3.0`, Windows `custom-v1.3.0.1`. **Not touched by Phase 7.** |
+| Sync branches | none open; the last `custom-upstream-sync` run reported "up to date" |
+
+## 2. What Monitor already stores [C]
+
+| Need | Where it lives | Notes |
+|---|---|---|
+| Cost | `node.price REAL` per billing cycle, `node.currency` (3 letters, upper case) | `price = 0` is both "free" and "never filled in"; the form's placeholder is 免费 |
+| Billing period | `node.billing_cycle`: `monthly/quarterly/semiannual/yearly/biennial/triennial`, `<n>m` (1–1200 months) or `once` | `cycleMonths()` in `lib/format.ts`, `cycle_months()` in `main.rs` |
+| Expiry | `node.expires_at` (YYYY-MM-DD, billing zone `billing_timezone`); `expires_in` computed by the hub | |
+| Renewal | `addMonths(expires_at, cycleMonths(cycle))` + `PUT /api/nodes/{id}`; the fork's `RenewDialog` with stale-write guards | auto-renew: `renew_online_nodes`, switchable through `auto_renew` |
+| Grouping / notes | `group_name` (public), `public_remark` (public), `remark` (private) | there is no provider field |
+| Metrics history | `metric` minute rows (≤ 7 days), `metric_hour` (retention 1–365 days, default 30) | see §9 |
+| Latency history | `ping_record` raw results (≤ 7 days), `ping_hour` | see §10 |
+| Private key/value storage | `setting(key, value)` | the settings API is an allow-list in both directions |
+| Backup | `VACUUM INTO` of the whole file; restore checks tables and columns, then copies pages | there is no per-table export or import |
+| Node ids | never reissued: `next_id` keeps a high mark in `setting` (`node_id_issued`) | |
+
+The public node list (`NodeView`) already shows `price`, `currency`,
+`billing_cycle` and `expires_at` to visitors. That is upstream behaviour and
+is unchanged.
+
+## 3. Data model
+
+### 3.1 Decision: one `setting` row per node, no schema change
+
+Each node's asset record is a JSON document in the existing `setting` table,
+under the key `asset:node:<id>`.
+
+Why not a new table or new `node` columns:
+1. **Schema versions are a single counter.** `SCHEMA_VERSION` is 15, and
+   migrations run on `from < N`. If the fork stamped 16 and upstream later
+   shipped its own `migrate_to_16`, every fork database would skip upstream's
+   migration. That failure is silent. `AGENTS.md` forbids schema changes for
+   this reason.
+2. **Backup and restore need no change.** The whole file is copied, so asset
+   rows travel with it. A restore validates tables and columns, and an old
+   backup without asset rows is still valid; its nodes show as unclassified.
+3. **Rollback needs no change.** Official and older fork builds ignore keys
+   they do not read. The settings routes never return or accept them.
+4. **Ids are never reused.** A record cannot be inherited by a later node.
+
+Costs of this choice, and how they are handled:
+- No foreign-key cascade. `DELETE /api/nodes/{id}` deletes the record. Rows
+  orphaned by a build that does not know them (after a rollback, for example)
+  are ignored on read and removed on the next asset write.
+- No SQL querying inside the JSON. Phase 7 reads all records in one bounded
+  range scan on the primary key; nothing filters on them in SQL.
+
+### 3.2 The record
+
+```jsonc
+{
+  "purposes": ["生产业务", "落地机"],     // 0–8 tags, each 1–16 chars; [] = 未分类
+  "important": false,                      // 重要节点保护
+  "intent": "undecided",                   // undecided | keep | watch | drop
+  "provider": "Example Cloud",             // 0–40 chars; asset-only, private
+  "free": false,                           // price 0 confirmed as free (vs not filled in)
+  "notes": "",                             // 0–1000 chars, private
+  "recovery": {                            // null = none configured
+    "enabled": true,
+    "amount": 3,                           // > 0, ≤ 1e9, at most 2 decimals
+    "currency": "USD",                     // 3 letters, upper case
+    "cycle": "monthly",                    // monthly | quarterly | semiannual | yearly
+    "note": "出租 1 核 1G 给朋友"            // 0–100 chars
+  },
+  "services": [                            // 0–30 entries
+    { "name": "Vaultwarden", "note": "反代在 NetBird 后" }   // name 1–40, note 0–200
+  ]
+}
+```
+
+- **Missing record = all defaults:** no purposes (未分类), not important,
+  intent `undecided`, no recovery. Existing nodes are therefore never "unused".
+- **暂无用途 is a purpose tag that must stand alone.** The hub refuses it beside
+  any other tag. This is the only "unused" signal in Phase 7, and only an
+  administrator sets it.
+- **Cost stays in `node`.** The record holds no price, cycle, currency or expiry
+  date. The only cost-related field is `free`, which says that `price = 0` means
+  free rather than not entered.
+- **One recovery source.** A single expected recurring amount is enough for
+  Phase 7. If several are needed later, the field becomes an array of the same
+  object, and each currency is summed separately. Existing single objects are
+  read as one-element arrays, so no data migration is needed.
+- Strings are trimmed. Control characters are refused, except newlines in
+  `notes`. Unknown fields are refused.
+
+### 3.3 Calculations (`web-admin/src/lib/assets.ts`)
+
+Monthly equivalent = amount ÷ months in the cycle. These are **normalised
+recurring figures, not cash flow**: a $60 annual plan is $5/month even
+though it is paid once a year.
+
+| Node cost state | Rule | Shown as |
+|---|---|---|
+| `recurring` | price > 0, cycle of whole months | monthly = price ÷ months |
+| `free` | price = 0 and `free` set | ¥0 / US$0, counts as cost 0 |
+| `unknown` | price = 0 and `free` not set | 未填成本; excluded from totals and counted separately |
+| `once` | cycle `once`, price > 0 | 一次性; excluded from recurring totals and listed separately |
+| `unsupported` | cycle the panel cannot parse | excluded and listed separately |
+
+Recovery status per node:
+
+| Status | Rule |
+|---|---|
+| `none` | no recovery, or switched off |
+| `full` | same currency, recovery ≥ cost (includes cost 0) |
+| `partial` | same currency, 0 < recovery < cost |
+| `mixed` | recovery currency ≠ cost currency: no ratio or net figure is computed, and the UI explains why |
+| `nocost` | recovery set, but the cost is unknown, one-off or unsupported |
+
+- **Net** = cost − recovery, in one currency. A negative net is shown in green
+  as 净回血.
+- **Coverage** = recovery ÷ cost, shown only when the cost is greater than 0.
+- **Totals are per currency** and never converted. Each currency row sums the
+  costs and recoveries recorded in it. When a node's cost and recovery are in
+  different currencies, they land in different rows. The page says how many
+  nodes that applies to, and that coverage is per currency.
+- **Rounding:** sums are computed from unrounded values, and only displayed
+  values are rounded half-up to 2 decimals (`Number.EPSILON`-guarded). The
+  annual figure is monthly × 12, computed before rounding.
+- **潜在节省 (potential savings)** per currency is the monthly net of nodes
+  marked 到期不续, counting only nodes whose cost and recovery share a
+  currency. When recovery exceeds cost, dropping the node *loses* money, and
+  that shows as a negative saving.
+
+### 3.4 Renewal calendar
+
+- The first date is the node's real `expires_at` (实际). Later dates are
+  projected (预计) by applying `addMonths(prev, months)` repeatedly. This is
+  the same step the 续期 button and the dashboard's 已续费 take, so a
+  projection matches what renewing would actually produce, including
+  month-end clamping (Jan 31 → Feb 28/29 → Mar 28).
+- One-off plans and nodes without a date have no entries. Nodes marked
+  到期不续 show their real date flagged 不续, with no projections.
+- Per month and currency, the panel shows expected renewal payments: the full
+  cycle price, since that is what is paid on the date. Unknown-cost nodes are
+  counted but not summed. 不续 nodes are excluded.
+- Clicking a day lists its nodes. A real (not projected) renewal there opens
+  the existing `RenewDialog`. The dialog is reused, not reimplemented.
+- **Advisory only.** Nothing reads `intent` except the UI. When auto-renew is
+  on, a node marked 到期不续 is flagged: "自动顺延已开启：到期后仍在线会被自动顺延".
+
+## 4. API
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /api/assets` | `Admin` | `{ "assets": { "<id>": record } }` for existing nodes only |
+| `PUT /api/assets/{id}` | `Admin` + same-origin write check + 64 KiB body limit | replaces one record; 404 for an unknown node; 400 with a Chinese message on invalid input |
+| `DELETE /api/nodes/{id}` | unchanged | also deletes `asset:node:<id>` |
+
+Both routes sit in the panel group of `main.rs`, under the same layers as
+`/api/settings`. Writes are a single `INSERT … SELECT … WHERE EXISTS (node)`,
+so a node deleted at the same moment cannot leave an orphan.
+
+## 5. UI
+
+Navigation: 总览, 节点, **资产管理**, 延迟, … (`/admin/assets`). No
+placeholders are added for later phases.
+
+```
+资产管理                                                        [货币 ▾]
+┌ 月均总成本 ─┐┌ 月均回血 ─┐┌ 每月净支出 ┐┌ 回血覆盖率 ┐┌ 潜在节省 ─┐
+│ US$42.50    ││ US$18.00  ││ US$24.50   ││ 42%        ││ US$7.00/月│
+│ 年化 $510   ││ 年化 $216 ││ 年化 $294  ││            ││ 2 台到期不续│
+└────────────┘└──────────┘└────────────┘└───────────┘└──────────┘
+ (one row per currency when several are in use)
+ 已覆盖成本 3 · 部分回血 2 · 未回血 9 · 暂无用途 1 · 未填成本 2 · 一次性 1
+
+[资产列表] [续费日历]
+──────────────────────────────────────────────────────────────────
+[全部 18][已覆盖 3][部分回血 2][未回血 9][未分类 6][暂无用途 1][重要 4]
+[待决定 12][到期不续 2][即将到期 3]   商家 ▾  货币 ▾  用途 ▾  搜索…
+排序: 净支出 ▾
+名称          商家   用途          月均成本  月均回血  月净支出  覆盖  意向  到期
+★ hk-prod-1   Ex.    生产业务 落地机  $8.00     —        $8.00     —    继续  2027-01-03
+  sg-share    Ex.    共享转发        $5.00     $6.00    −$1.00 ↑  120%  继续  12-20 ⚠
+  la-idle     Ex.    暂无用途        $2.50     —        $2.50     —    不续  12-11
+```
+
+- **Table.** Clicking a row opens the existing node editor on a new
+  **资产** tab. No second node screen is added. On narrow screens the table
+  becomes stacked cards with the same fields.
+- **资产 tab** in the node editor, from a new file `pages/AssetTab.tsx`:
+  - purposes: suggested chips plus a custom tag field
+  - important switch
+  - intent segments: 未决定 / 继续持有 / 待观察 / 到期不续
+  - provider
+  - 免费 confirmation, shown only when the price is empty
+  - recovery: switch, amount, currency, cycle, note
+  - service list: name and note rows
+  - private notes
+
+  A live box shows the monthly cost, monthly recovery, net and coverage, using
+  the price and cycle as currently typed on the 计费 tab. One 保存 writes the
+  node, then the asset record.
+- **Calendar.** A month grid with ◀ ▶ navigation. Each day shows up to three
+  name chips, then "+n". Chips are dashed for 预计, struck through for 不续,
+  and solid for 实际. Below the grid are the month's expected payments per
+  currency, and the clicked day's node list with 已续费 on real dates. On a
+  phone the grid becomes a day list.
+- **Overview card.** Added to the fork's `Dashboard.tsx` under the stat row,
+  per currency:
+  - 月均成本 / 月均回血 / 每月净支出
+  - 到期前待决定: due within the reminder window, intent 未决定 or 待观察
+  - 暂无用途
+
+  It ends with a 查看资产管理 → link.
+- **Colour.** Green only for net recovery and full coverage. Amber for
+  到期前待决定, 自动顺延冲突 and 未填成本. Red only for already-expired dates.
+  Ordinary self-use costs are neutral, never red.
+
+## 6. Privacy and exposure review
+
+| Surface | Asset data present? |
+|---|---|
+| `GET /api/nodes` and `/api/ws`, public **and** admin | no. `NodeView` is untouched; records are served only by `/api/assets` |
+| Themes, `/api/themes/*/config` | no. They use different keys (`theme_config:<short>`) |
+| `GET/PUT /api/settings` | no. The reads are an allow-list, and the writes refuse unknown keys |
+| Agent WebSocket, `/install.*`, `/agent/*` | no |
+| Notifications | no (Phase 7) |
+| Backup file | yes, like every other private setting. It is already "as sensitive as a key" (Data page warning) |
+| Logs | records are never logged; refusals name the field, not its value |
+
+- **Authorization:** both routes take the `Admin` extractor, so an unauthenticated call is 401.
+- **CSRF:** the router-wide `same_origin_writes` covers the PUT.
+- **XSS:** React renders text nodes only. There is no `dangerouslySetInnerHTML`. Values are stored and returned as JSON strings. Tests store `<img src=x onerror=…>` and check that it round-trips verbatim and never reaches the public frames.
+- **Credentials:** the service-list editor tells the administrator not to enter passwords or tokens. The hub cannot reliably detect them, so it does not try.
+
+## 7. Database, backup and rollback
+
+- **No migration.** `SCHEMA_VERSION` stays 15, and no table or column is added.
+- **Upgrading** from custom.2 or official v1.6.0: nothing runs. Every node
+  reads as 未分类 / 未决定 / no recovery.
+- **Backup and restore:** asset rows are part of the file.
+  - Restoring a pre-Phase-7 backup gives unclassified nodes.
+  - Restoring a Phase-7 backup into custom.2 or official v1.6.0 works; the rows sit unused.
+- **Rollback** to custom.2 or official v1.6.0 is an in-place image change.
+  - The rows stay and are ignored.
+  - Nodes deleted while rolled back leave orphan rows, which the asset build ignores and cleans up later.
+  - No backup restore is needed for the asset data. The usual auto-renew caveat for official images still applies (`DEPLOYMENT.md`).
+- **Node deletion** removes the record. Re-creating a node gives a new id and an empty record.
+
+## 8. Complexity estimate (Phase 7)
+
+| Part | Size |
+|---|---|
+| `src/assets.rs` (validation, routes, tests) | ~450 lines, new |
+| `db.rs` helpers (range read, conditional write, delete) | ~45 lines in one marked block |
+| `main.rs` / `api.rs` hunks | 4 lines (`mod`, 2 routes, delete cleanup) |
+| `lib/assets.ts` + tests | ~350 lines, new |
+| `pages/Assets.tsx`, `AssetTab.tsx`, `AssetCalendar.tsx` | ~1,100 lines, new |
+| `Admin.tsx`, `NodeDialogs.tsx`, `Dashboard.tsx` hunks | ~40 lines (Dashboard is fork-owned) |
+
+## 9. Phase 8 — resource analytics (design only)
+
+### 9.1 What the history actually contains [C]
+| Tier | Retention | Per row | Not stored |
+|---|---|---|---|
+| raw reports | **not stored** | — | every individual sample |
+| `metric` (minute) | ≤ 7 days (`DETAIL_DAYS`) | mean of the minute's reports: cpu, mem_used, swap_used, disk_used, tcp, udp, procs, net_rx/tx (rates); peaks: `cpu_max`, `net_rx_max`, `net_tx_max` | memory or disk peaks; rows written before the peak columns existed hold 0 there |
+| `metric_hour` | 1–365 days (default 30) | minute-weighted means, `minutes` folded, max of the minute peaks | percentiles of anything |
+| capacity | `node.mem_total`, `disk_total`: **current value only** | — | capacity history |
+
+### 9.2 Consequences
+- **Percentiles depend on the window.**
+  - 24 h and 7 d: CPU and memory P95 are **of one-minute means** (label: 「分钟均值 P95」).
+  - 30 d and longer: P95 **of hourly means** (「小时均值 P95」).
+  - Neither is ever called a raw-sample P95.
+- **Recorded peak** is `cpu_max`, the highest single report. Memory has no peak, so none is shown.
+- **Coverage** is minute rows ÷ minutes in the window, or Σ`minutes` ÷ (hours × 60). A missing row means offline or no data and is never counted as 0%. Below a threshold (proposed 80%), no recommendation is made.
+- **Capacity changes:** percentages use the current `mem_total`. A row whose `mem_used > mem_total` marks the window "容量可能变更过", and a recommendation is withheld. Recording capacity history would need a schema change, so it is out of scope.
+- **Traffic** uses the `traffic` table's period counters, which are already reboot-safe through `boot_id`. Throughput peaks use `net_*_max`.
+- **High-utilisation duration** counts minute rows with mean > threshold, or hourly rows × 60 at the hourly tier. It is labelled as an estimate from sampled means.
+
+### 9.3 Architecture [R]
+- `GET /api/analytics/resources?range=24h|7d|30d&nodes=…`, admin only. It is served from the existing read-only `reader` connection with the same `HISTORY_SLOTS` gate as the charts.
+- One indexed range scan per node over the key `(node_id, ts)`. Percentiles are computed in Rust from a bounded vector: at most 10,080 minute rows or 720 hourly rows per node.
+- Measure first. Precompute (a cached result per node and range, refreshed hourly with the rollup) only if 100 nodes × 30 d is above about 200 ms.
+- Heatmap: 24 × 7 hour-of-week cells per node, built from the same rows in the hub's zone.
+- Idle suggestion, shown as advice with its reasons listed (`lib/idle.ts`). It needs all of the following:
+  - CPU P95 below X
+  - memory P95 below Y
+  - network below Z
+  - coverage at least C
+  - not important
+  - no purpose other than 暂无用途 or none
+  - not fully recovered
+  - no explicit keep intent
+
+  Thresholds are stored as `analytics_*` settings.
+
+## 10. Phase 9 — network quality (design only)
+
+### 10.1 Data [C]
+- Probes are **TCP connects only**, `host:port`, configured per task. Every node assigned to a task probes the same target at the same interval. **Compatibility is therefore by task**: comparing two tasks requires the same target and interval, and is shown as a warning otherwise.
+- `ping_record` holds raw results for ≤ 7 days. `latency = -1` covers a refused connection, a handshake timeout and a DNS failure; the agent does not separate them. A resolver overrun records nothing.
+- `ping_hour` holds `answered`, `lost`, the **median**, `lo` and `hi` for each hour.
+- Offline agents and missing reports leave **no row**, so they show up as gaps, measured against `interval`.
+
+### 10.2 Metric availability
+| Metric | ≤ 7 days (raw) | > 7 days (hourly) |
+|---|---|---|
+| P50 | exact | median of hourly medians (labelled approximate) |
+| P95 | exact | **not available**: omitted |
+| Average | exact | **not available**: hourly rows keep no mean |
+| Recorded max | exact | `hi` |
+| Volatility | stdev or IQR of answered results | spread of hourly medians, labelled |
+| Probe failure rate | `-1` ÷ results, named 探测失败率, never 丢包 | `lost` ÷ (`answered` + `lost`) |
+| Coverage | results ÷ (window ÷ interval) | Σ(`answered` + `lost`) ÷ expected |
+
+### 10.3 Peak hours
+- The peak window and its zone are settings (`network_peak`, default `19:00-23:00`, zone `Asia/Shanghai`).
+- From raw rows, the split is exact.
+- From hourly rows, it is exact only for zones whose offset is a whole hour. For half-hour zones the split is labelled approximate.
+
+### 10.4 Out of scope
+Traceroute, MTR, ASN data, ICMP, bandwidth tests and route switching: the agent has none of them, and adding them is an agent change.
+
+## 11. Phase 10 — operational reports (design only)
+
+- **Scheduling:** reuse `housekeeping` and the digest pattern of `notify::expiry_digest`: once a day after a set time in the hub's zone. A "sent for date" key in `setting` prevents repeats across restarts.
+- **Delivery:** reuse `notify::channels` (Telegram and webhook) and their existing templates. No new service and no new credentials. Text is escaped for the channel's format, because asset notes are administrator text.
+- **Content, each section omitted when empty:**
+  - online and offline counts
+  - due and overdue renewals (reusing digest wording)
+  - cost and recovery per currency
+  - potential savings
+  - Phase 8 anomalies and idle suggestions
+  - Phase 9 degradations
+  - per-provider observed probe connectivity, labelled 「探测可达率」, never "uptime" or "SLA"
+- **Weekly report** on a set weekday, carrying the same sections over 7 days.
+- **Settings:** `report_daily`, `report_weekly`, `report_time`, `report_weekday`, validated like the `notify_*` settings.
+- **Calculation parity:** Phase 7's calculations are TypeScript. Phase 10 needs them in Rust. [R] Port `lib/assets.ts` and drive both test suites from one shared JSON fixture of cases, so the two cannot disagree.
+
+## 12. Reference projects
+
+Checked against the repositories on 2026-12-06. Ideas only: no code, schema or
+dependency was taken.
+
+| Project | Licence | Relevant documented features |
+|---|---|---|
+| komari-monitor/komari | MIT | history charts; no cost or analytics features documented |
+| nuomiiiii/lite (Komari fork) | MIT | cost centre (daily, monthly and yearly cost, remaining value, multi-currency totals), renewal calendar, top-N rankings, jitter and 15-minute loss ranking, daily, weekly and monthly traffic reports |
+| fev125/dstatus | none stated; the current version is commercial | price, cycle, expiry, renewal forecast; TCPing with a separate evening-peak statistic |
+| huilang-me/CF-Server-Monitor | MIT | price, expiry and auto-renew fields; 7-day charts; carrier latency and loss |
+| vlongx/komari-theme-vlongx | MIT | fee display, remaining-value and exchange-rate panel, per-node latency history |
+
+None documents cost recovery, P95 or heatmaps. The three NodeSeek threads
+returned HTTP 403 to automated reading and were not reviewed.
