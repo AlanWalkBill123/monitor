@@ -213,6 +213,22 @@ settings.
   custom.5, which uses the same flag custom.4 has. Earlier versions behave as
   described above.
 
+- `v1.6.0-custom.5` → `v1.6.0-custom.6` (网络分析, Phase 9) is a drop-in image
+  change:
+  - The schema stays 15, and nothing migrates.
+  - The page reads the existing probe results. 7-day statistics come from
+    single results, kept a week; 30 and 90 days come from the hourly tier
+    (数据 → 历史保留).
+  - New `setting` rows: `network_config` (peak window, thresholds) and
+    `network_probe_log` (when each probe's target or interval changed, from
+    now on).
+  - Probes, intervals and agents are untouched.
+- **Rolling back from custom.6 to custom.5:** change the image in place.
+  custom.5 ignores the two rows.
+  - A probe target edited while rolled back is not logged by custom.5.
+    custom.6 detects the mismatch when it runs again, and starts that probe's
+    series from that moment.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

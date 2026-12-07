@@ -80,6 +80,20 @@ Only these features exist on top of upstream:
    admin-only, and the status page and its charts are unchanged. Design,
    semantics and limits: `custom/ANALYSIS.md`.
 
+7. **Network analysis (`网络分析`, `/admin/network`).** Statistics over the
+   stored TCP probe results (`ping_record`, `ping_hour`), one probe target at a
+   time:
+   - P50, P95, spread, failure rate, coverage and online time;
+   - peak against off-peak in the hub's zone;
+   - the window against the previous one, at one resolution;
+   - a heatmap.
+
+   Rule-based indicators (`network_config`) and asset context. Target and
+   interval edits are logged by a small hook in `api::save_ping_task`
+   (`network_probe_log`). The routes are admin-only, read-only towards the
+   probes, and share the Phase 8 gate. Agents and probe behaviour are
+   unchanged. Design, semantics and limits: `custom/NETWORK.md`.
+
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
 
