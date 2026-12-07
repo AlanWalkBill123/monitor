@@ -75,7 +75,7 @@ These steps were tested on disposable databases with the released custom-v1.6.0.
 
 | Measure | Change |
 |---|---|
-| Hub binary in the image | BINARY_DELTA |
+| Hub binary in the image | amd64 +238 kB (+2.8%), arm64 +176 kB (+2.3%) |
 | Panel JavaScript | +10.1 kB gzipped (CSS +0.3 kB) |
 | `GET /api/assets`, 500 nodes, 2 projects and 24 payments each | 0.10–0.17 s |
 | The same with every field at its limit (20 projects × 200 payments) | 0.37–0.52 s |
