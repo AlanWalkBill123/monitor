@@ -44,7 +44,7 @@ pub const PROVIDER: &str = "Frankfurter";
 const BASE_KEY: &str = "asset_base";
 const AUTO_KEY: &str = "asset_fx_auto";
 const MANUAL_KEY: &str = "asset_fx_manual";
-const CACHE_KEY: &str = "asset_fx_cache";
+pub(crate) const CACHE_KEY: &str = "asset_fx_cache";
 const STATUS_KEY: &str = "asset_fx_status";
 pub const DEFAULT_BASE: &str = "CNY";
 
@@ -108,7 +108,7 @@ fn code(c: &str) -> bool {
     c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase())
 }
 
-fn read<T: for<'de> Deserialize<'de>>(app: &App, key: &str) -> Option<T> {
+pub(crate) fn read<T: for<'de> Deserialize<'de>>(app: &App, key: &str) -> Option<T> {
     app.db.get(key).filter(|v| !v.is_empty()).and_then(|v| serde_json::from_str(&v).ok())
 }
 

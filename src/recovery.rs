@@ -208,8 +208,8 @@ pub fn next_anchor(anchor: Option<u8>, due: NaiveDate) -> u8 {
 /// `due` plus `months`, on the `anchor` day or the month's last day when it
 /// is shorter: 01-31 → 02-28 (02-29 in a leap year) → 03-31. The panel's
 /// `stepDue` does the stepping; this is the same rule, kept to test the hub's
-/// anchor bookkeeping against it.
-#[cfg(test)]
+/// anchor bookkeeping against it. The inspection reports step with it to
+/// count outstanding periods.
 pub fn step(due: NaiveDate, months: u32, anchor: u8) -> NaiveDate {
     let first = due.with_day(1).expect("day 1") + chrono::Months::new(months);
     let last = (first + chrono::Months::new(1)).pred_opt().expect("a day before").day();
@@ -530,6 +530,35 @@ pub fn listed(app: &App) -> anyhow::Result<BTreeMap<String, serde_json::Value>> 
         .collect())
 }
 
+/// Enhanced fork, for the inspection reports: every node's book with its
+/// payments, by node id.
+pub(crate) fn books(app: &App) -> anyhow::Result<BTreeMap<i64, Book>> {
+    let mut out: BTreeMap<i64, Book> = BTreeMap::new();
+    for (id, raw) in app.db.node_records(PREFIX)? {
+        out.insert(id, parse(id, &raw));
+    }
+    for (id, raw) in app.db.node_records(PAY_PREFIX)? {
+        out.entry(id).or_default().payments = parse::<Ledger>(id, &raw).payments;
+    }
+    Ok(out)
+}
+
+/// Due dates of `p` before `today`, the one stored included: periods owed.
+pub(crate) fn overdue_periods(p: &Project, today: NaiveDate) -> u32 {
+    let (Some(due), Some(months)) =
+        (p.due.as_deref().and_then(|d| d.parse::<NaiveDate>().ok()), cycle_months(&p.cycle))
+    else {
+        return 0;
+    };
+    let anchor = p.anchor.unwrap_or(due.day() as u8);
+    let (mut d, mut n) = (due, 0);
+    while d < today && n < 1_200 {
+        n += 1;
+        d = step(d, months, anchor);
+    }
+    n
+}
+
 fn missing_node() -> Response {
     answer(StatusCode::NOT_FOUND, "节点不存在，可能已被删除")
 }
@@ -752,7 +781,7 @@ pub fn migrate(app: &App) -> anyhow::Result<usize> {
 /// How a project stands on `today`: days until due (negative when overdue)
 /// and whether that is inside its reminder window. None when it is not
 /// active or has no due date.
-fn standing(p: &Project, today: NaiveDate, default_lead: i64) -> Option<(NaiveDate, i64, bool)> {
+pub(crate) fn standing(p: &Project, today: NaiveDate, default_lead: i64) -> Option<(NaiveDate, i64, bool)> {
     if p.status != Status::Active {
         return None;
     }

@@ -425,6 +425,49 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
     }
 }
 
+/// Enhanced fork: one channel's outcome for [`deliver_now`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Delivery {
+    pub channel: &'static str,
+    pub ok: bool,
+    pub attempts: u32,
+    /// The panel's wording of the failure, never the far end's text.
+    pub error: String,
+}
+
+/// Enhanced fork: delivers `note` now, with the same retries as [`deliver`],
+/// and reports each channel's outcome, for the inspection reports and alerts
+/// (src/inspect.rs). An empty list means no channel is configured. A success
+/// is the far end's 2xx; nothing here can make a webhook idempotent, so a retry
+/// after a lost answer can deliver twice.
+pub async fn deliver_now(app: &App, mut note: Note) -> Vec<Delivery> {
+    note.time = Utc::now().timestamp();
+    let mut out = Vec::new();
+    for channel in channels(app) {
+        let mut d = Delivery { channel: channel.name(), ok: false, attempts: 0, error: String::new() };
+        for attempt in 1..=ATTEMPTS {
+            d.attempts = attempt;
+            match post(app, &channel, &note).await {
+                Ok(()) => {
+                    d.ok = true;
+                    d.error.clear();
+                    break;
+                }
+                Err(f) => {
+                    d.error = f.shown;
+                    if !f.retry || attempt == ATTEMPTS {
+                        warn!("{} report {:?} not delivered: {}", channel.name(), note.title, f.reason);
+                        break;
+                    }
+                    tokio::time::sleep(RETRY).await;
+                }
+            }
+        }
+        out.push(d);
+    }
+    out
+}
+
 /// `POST /api/notify/test`: one alert through every configured channel, past the
 /// queue and its retries, so each channel's own error reaches the panel.
 pub async fn test(_: Admin, State(app): State<Shared>) -> Response {

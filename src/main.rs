@@ -43,6 +43,10 @@ mod recovery;
 mod analysis;
 // Enhanced fork: network analysis over the stored probe results.
 mod network;
+// Enhanced fork: the panel's verdicts, for scheduled reports and alerts.
+mod verdict;
+// Enhanced fork: scheduled reports and sustained-anomaly alerts.
+mod inspect;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -660,6 +664,8 @@ async fn run() -> Result<()> {
     tokio::spawn(housekeeping(app.clone()));
     // Enhanced fork: exchange rates, fetched only once switched on.
     tokio::spawn(finance::run(app.clone()));
+    // Enhanced fork: inspection reports and alerts, all off until switched on.
+    tokio::spawn(inspect::run(app.clone()));
     tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
@@ -768,6 +774,11 @@ fn router(app: Shared) -> Router {
         .route("/api/network/targets", get(network::targets))
         .route("/api/network/config", put(network::put_config))
         .route("/api/network/{node}", get(network::one))
+        .route("/api/inspect", get(inspect::overview))
+        .route("/api/inspect/config", put(inspect::put_config))
+        .route("/api/inspect/run", post(inspect::run_now))
+        .route("/api/inspect/reports/{id}", get(inspect::report))
+        .route("/api/inspect/reports/{id}/send", post(inspect::resend))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
@@ -1016,7 +1027,7 @@ const NAMED_CYCLES: [(&str, u32); 6] = [
 const MAX_CYCLE: u32 = 1_200;
 
 /// Billing cycles as whole months. `once` has none, so it never rolls over.
-fn cycle_months(cycle: &str) -> Option<u32> {
+pub(crate) fn cycle_months(cycle: &str) -> Option<u32> {
     match NAMED_CYCLES.iter().find(|(name, _)| *name == cycle) {
         Some(&(_, months)) => Some(months),
         None => cycle.strip_suffix('m')?.parse().ok().filter(|m| (1..=MAX_CYCLE).contains(m)),

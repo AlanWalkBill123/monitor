@@ -1395,6 +1395,29 @@ impl Db {
 
     // ---- Enhanced fork: history for the resource analysis (src/analysis.rs) ----
 
+    /// Enhanced fork: every `setting` row whose key starts with `prefix`, in key
+    /// order, for bounded fork histories (src/inspect.rs).
+    pub fn prefixed(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let reader = self.reader();
+        let mut stmt = reader
+            .prepare_cached("SELECT key, value FROM setting WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
+        let rows = stmt
+            .query_map(params![prefix, prefix_end(prefix)], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Enhanced fork: deletes the `setting` rows named.
+    pub fn forget_keys(&self, keys: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for k in keys {
+            tx.execute("DELETE FROM setting WHERE key = ?1", [k])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Each node's id and creation time, for telling a new node from a missing
     /// history.
     pub fn node_created(&self) -> Result<Vec<(i64, i64)>> {
@@ -1416,6 +1439,19 @@ impl Db {
         &self,
         node: i64,
         since: i64,
+        hourly: bool,
+        each: impl FnMut(Reading),
+    ) -> Result<()> {
+        self.analysis_rows_until(node, since, i64::MAX, hourly, each)
+    }
+
+    /// As [`Db::analysis_rows`], ending before `until`: a completed window
+    /// such as yesterday, for the inspection reports.
+    pub fn analysis_rows_until(
+        &self,
+        node: i64,
+        since: i64,
+        until: i64,
         hourly: bool,
         mut each: impl FnMut(Reading),
     ) -> Result<()> {
@@ -1439,9 +1475,9 @@ impl Db {
             let mut stmt = conn.prepare_cached(
                 "SELECT ts, 1, cpu, MAX(cpu, cpu_max), mem_used, disk_used, net_rx, net_tx,
                         MAX(net_rx, net_rx_max), MAX(net_tx, net_tx_max)
-                 FROM metric WHERE node_id=?1 AND ts>=?2 ORDER BY ts",
+                 FROM metric WHERE node_id=?1 AND ts>=?2 AND ts<?3 ORDER BY ts",
             )?;
-            let mut rows = stmt.query(params![node, since])?;
+            let mut rows = stmt.query(params![node, since, until])?;
             while let Some(r) = rows.next()? {
                 each(sample(r)?);
             }
@@ -1450,16 +1486,16 @@ impl Db {
         let rolled = rolled(&conn)?.unwrap_or(i64::MIN);
         let mut stmt = conn.prepare_cached(
             "SELECT ts, minutes, cpu, cpu_max, mem_used, disk_used, net_rx, net_tx, net_rx_max, net_tx_max
-             FROM metric_hour WHERE node_id=?1 AND ts>=?2 AND ts<?3
+             FROM metric_hour WHERE node_id=?1 AND ts>=?2 AND ts<MIN(?3, ?5)
              UNION ALL
              SELECT (ts/3600)*3600, COUNT(*), AVG(cpu), MAX(MAX(cpu, cpu_max)), CAST(AVG(mem_used) AS INTEGER),
                     CAST(AVG(disk_used) AS INTEGER), CAST(AVG(net_rx) AS INTEGER), CAST(AVG(net_tx) AS INTEGER),
                     MAX(MAX(net_rx, net_rx_max)), MAX(MAX(net_tx, net_tx_max))
-             FROM metric WHERE node_id=?1 AND ts>=MAX(?2, ?3, (SELECT MAX(ts) FROM metric WHERE node_id=?1) - ?4)
+             FROM metric WHERE node_id=?1 AND ts<?5 AND ts>=MAX(?2, ?3, (SELECT MAX(ts) FROM metric WHERE node_id=?1) - ?4)
              GROUP BY ts/3600
              ORDER BY 1",
         )?;
-        let mut rows = stmt.query(params![node, since, rolled, DETAIL_DAYS * 86_400])?;
+        let mut rows = stmt.query(params![node, since, rolled, DETAIL_DAYS * 86_400, until])?;
         while let Some(r) = rows.next()? {
             each(sample(r)?);
         }

@@ -156,7 +156,7 @@ impl Config {
     }
 }
 
-fn config(app: &App) -> Config {
+pub(crate) fn config(app: &App) -> Config {
     app.db.get(CONFIG_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
@@ -228,7 +228,8 @@ pub fn family(target: &str) -> &'static str {
 // ---- statistics ----
 
 /// One slice's figures. Fields unavailable at the slice's resolution are None.
-#[derive(Debug, Default, Serialize, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct NetStats {
     pub attempts: i64,
     pub answered: i64,
@@ -462,7 +463,8 @@ impl Window {
 }
 
 /// Everything computed for one node and one probe.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NodeResult {
     pub all: NetStats,
     pub peak: NetStats,
@@ -673,6 +675,12 @@ fn window_json(w: &Window, retention: i64) -> serde_json::Value {
 
 fn series_since(log: &BTreeMap<String, Vec<Change>>, task: i64) -> Option<i64> {
     log.get(&task.to_string()).and_then(|v| v.last()).map(|c| c.at)
+}
+
+/// Enhanced fork, for the inspection reports and alerts: when each probe's
+/// current series began, after reconciling the log.
+pub(crate) fn series_log(app: &App, tasks: &[crate::db::PingTask]) -> std::collections::HashMap<i64, i64> {
+    reconcile(app, tasks).iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.last()?.at))).collect()
 }
 
 /// Brings the log in line with the probes as they are: a probe whose target or

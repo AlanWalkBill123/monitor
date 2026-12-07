@@ -98,7 +98,8 @@ pub fn percentile(values: &mut [(f64, f64)], q: f64) -> Option<f64> {
 }
 
 /// One node's figures over the window.
-#[derive(Debug, Default, Serialize, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Stats {
     /// Minutes with a row; coverage is this over the window's minutes.
     pub observed_minutes: i64,
@@ -133,7 +134,7 @@ pub struct Stats {
 
 /// Running sums for one node, fed its rows oldest first.
 #[derive(Default)]
-struct Tally {
+pub(crate) struct Tally {
     weight: f64,
     cpu: f64,
     mem: f64,
@@ -154,7 +155,7 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, r: &Reading, mem_total: i64, disk_total: i64) {
+    pub(crate) fn add(&mut self, r: &Reading, mem_total: i64, disk_total: i64) {
         let w = r.minutes.max(0) as f64;
         if w == 0.0 {
             return;
@@ -187,7 +188,7 @@ impl Tally {
         }
     }
 
-    fn finish(mut self, window: &Window, mem_total: i64) -> Stats {
+    pub(crate) fn finish(mut self, window: &Window, mem_total: i64) -> Stats {
         if self.weight == 0.0 {
             return Stats::default();
         }
@@ -436,7 +437,7 @@ impl Config {
     }
 }
 
-fn config(app: &crate::App) -> Config {
+pub(crate) fn config(app: &crate::App) -> Config {
     app.db.get(CONFIG_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
