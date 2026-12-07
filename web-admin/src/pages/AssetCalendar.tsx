@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 
 import type { Node } from "@/lib/api"
-import { type Asset, type Due, monthEnd, monthTotals, renewalsIn, round2 } from "@/lib/assets"
+import { type Core, type Due, monthEnd, monthTotals, renewalsIn, round2 } from "@/lib/assets"
 import { money } from "@/lib/format"
 import { nextExpiry } from "@/lib/renewal"
 import { cycleLabel, RenewDialog } from "@/pages/Dashboard"
@@ -32,7 +32,7 @@ function chipClass(d: Due) {
 
 export function AssetCalendar({ nodes, assets, days, autoRenew, refresh }: {
   nodes: Node[]
-  assets: Record<number, Asset>
+  assets: Record<number, Core>
   days: number
   autoRenew: boolean
   refresh: () => void

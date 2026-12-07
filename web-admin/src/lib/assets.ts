@@ -47,6 +47,15 @@ export const EMPTY_ASSET: Asset = {
   services: [],
 }
 
+/** The fields every figure is computed from. */
+export type Core = Pick<Asset, "purposes" | "important" | "intent" | "provider" | "free" | "recovery">
+
+/**
+ * A record as GET /api/assets lists it: the free text, which only the editor
+ * shows, is counted rather than sent, and GET /api/assets/{id} returns it whole.
+ */
+export type Listed = Core & { services: number; notes: boolean }
+
 /** Set only by an administrator, and alone: the hub refuses it beside another purpose. */
 export const UNUSED = "暂无用途"
 
@@ -77,6 +86,13 @@ export const RECOVERY_CYCLES = [
 /** A stored record with every field present, whatever build wrote it. */
 export function withDefaults(stored: Partial<Asset> | undefined): Asset {
   return { ...EMPTY_ASSET, ...stored, recovery: stored?.recovery ?? null, purposes: stored?.purposes ?? [], services: stored?.services ?? [] }
+}
+
+export const EMPTY_LISTED: Listed = { ...EMPTY_ASSET, services: 0, notes: false }
+
+/** A listed record with every field present. */
+export function listedWithDefaults(stored: Partial<Listed> | undefined): Listed {
+  return { ...EMPTY_LISTED, ...stored, recovery: stored?.recovery ?? null, purposes: stored?.purposes ?? [] }
 }
 
 /** Half-up to cents, for display only. Sums are taken before rounding. */
@@ -131,7 +147,7 @@ export type Economics = {
   ratio: number | null
 }
 
-export function economics(node: Billed, asset: Asset): Economics {
+export function economics(node: Billed, asset: Core): Economics {
   const cost = costOf(node, asset)
   const recovery = recoveryOf(asset)
   const known = cost.monthly !== null
@@ -181,7 +197,7 @@ export type Summary = {
  * recovery beside an unknown cost would otherwise read as profit. Counts
  * cover every node.
  */
-export function summarize(nodes: (Billed & Pick<Node, "id">)[], assets: Record<number, Asset>): Summary {
+export function summarize(nodes: (Billed & Pick<Node, "id">)[], assets: Record<number, Core>): Summary {
   const by = new Map<string, CurrencyTotals>()
   const bucket = (currency: string) => {
     let t = by.get(currency)
@@ -252,7 +268,7 @@ export const monthStart = (year: number, month: number) => `${String(year).padSt
  */
 export function renewalsIn(
   nodes: (Billed & Pick<Node, "id" | "name" | "expires_at">)[],
-  assets: Record<number, Asset>,
+  assets: Record<number, Core>,
   year: number,
   month: number,
 ): Due[] {

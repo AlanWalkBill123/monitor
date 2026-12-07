@@ -15,8 +15,9 @@ import { api } from "@/lib/api"
 import {
   type Asset,
   economics,
-  EMPTY_ASSET,
   INTENTS,
+  type Listed,
+  listedWithDefaults,
   type Intent,
   PURPOSES,
   RECOVERY_CYCLES,
@@ -28,10 +29,16 @@ import {
 import { money } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
 
-/** Every stored record by node id, with defaults filled in. */
-export async function loadAssets(): Promise<Record<number, Asset>> {
-  const { assets } = await api<{ assets: Record<string, Partial<Asset>> }>("/assets")
-  return Object.fromEntries(Object.entries(assets).map(([id, a]) => [Number(id), withDefaults(a)]))
+/** Every stored record as listed, by node id, with defaults filled in. */
+export async function loadAssets(): Promise<Record<number, Listed>> {
+  const { assets } = await api<{ assets: Record<string, Partial<Listed>> }>("/assets")
+  return Object.fromEntries(Object.entries(assets).map(([id, a]) => [Number(id), listedWithDefaults(a)]))
+}
+
+/** One node's whole record, free text included; the defaults when it has none. */
+export async function loadAsset(id: number): Promise<Asset> {
+  const { asset } = await api<{ asset: Partial<Asset> }>(`/assets/${id}`)
+  return withDefaults(asset)
 }
 
 /**
@@ -47,9 +54,8 @@ export function useAssetDraft(id: number) {
   // The record as last loaded or saved, to tell an edit from none.
   const [loaded, setLoaded] = useState("")
   useEffect(() => {
-    loadAssets().then(
-      (all) => {
-        const mine = all[id] ?? EMPTY_ASSET
+    Promise.all([loadAsset(id), loadAssets()]).then(
+      ([mine, all]) => {
         setLoaded(JSON.stringify(mine))
         setDraft(mine)
         setUsed([...new Set(Object.values(all).flatMap((a) => a.purposes))])

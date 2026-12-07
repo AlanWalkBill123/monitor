@@ -16,13 +16,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 import { api, type Node } from "@/lib/api"
 import {
-  type Asset,
   type CurrencyTotals,
   economics,
   type Economics,
-  EMPTY_ASSET,
+  EMPTY_LISTED,
   INTENTS,
   type Intent,
+  type Listed,
   pendingDecision,
   round2,
   summarize,
@@ -33,11 +33,11 @@ import { money } from "@/lib/format"
 import { dueText, expiryWindow, isExpired, needsRenewal, urgency } from "@/lib/renewal"
 import { useSettings } from "@/lib/settings"
 import { AssetCalendar } from "@/pages/AssetCalendar"
-import { loadAssets } from "@/pages/AssetTab"
+import { loadAsset, loadAssets } from "@/pages/AssetTab"
 import { NodeForm } from "@/pages/NodeDialogs"
 
 export function useAssets() {
-  const [assets, setAssets] = useState<Record<number, Asset> | null>(null)
+  const [assets, setAssets] = useState<Record<number, Listed> | null>(null)
   const [error, setError] = useState("")
   const reload = useCallback(() => {
     loadAssets().then(
@@ -191,7 +191,7 @@ type FilterKey =
   | "all" | "full" | "partial" | "none" | "mixed" | "unclassified" | "unused" | "important"
   | "pending" | "drop" | "due" | "unknown"
 
-type Row = { n: Node; a: Asset; e: Economics }
+type Row = { n: Node; a: Listed; e: Economics }
 
 const FILTERS: [FilterKey, string, (r: Row, days: number) => boolean][] = [
   ["all", "全部", () => true],
@@ -270,7 +270,7 @@ export function Assets({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
 
   const all = useMemo(() => assets ?? {}, [assets])
   const rows: Row[] = useMemo(
-    () => nodes.map((n) => { const a = all[n.id] ?? EMPTY_ASSET; return { n, a, e: economics(n, a) } }),
+    () => nodes.map((n) => { const a = all[n.id] ?? EMPTY_LISTED; return { n, a, e: economics(n, a) } }),
     [nodes, all],
   )
   const summary = useMemo(() => summarize(nodes, all), [nodes, all])
@@ -289,11 +289,13 @@ export function Assets({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
     .sort((x, y) => SORTERS[sort](x, y) || x.n.name.localeCompare(y.n.name, "zh-CN") || x.n.id - y.n.id)
   const mixedCurrencies = new Set(shown.map((r) => r.n.currency)).size > 1 && sort !== "expiry" && sort !== "provider"
 
-  // The intention changed from the table: the whole record is sent, as the
-  // editor would, with only this field different.
+  // The intention changed from the table. The list holds no free text, so the
+  // whole record is read first and written back with only this field changed;
+  // sending the listed form would erase the notes and services.
   async function setIntent(r: Row, intent: Intent) {
     try {
-      await api(`/assets/${r.n.id}`, { method: "PUT", body: JSON.stringify({ ...r.a, intent }) })
+      const full = await loadAsset(r.n.id)
+      await api(`/assets/${r.n.id}`, { method: "PUT", body: JSON.stringify({ ...full, intent }) })
       toast.success(`${r.n.name}：${INTENTS.find((i) => i.key === intent)!.label}`)
       reload()
     } catch (e) {
@@ -372,7 +374,7 @@ export function Assets({ nodes, refresh }: { nodes: Node[]; refresh: () => void 
   )
 }
 
-function Purposes({ a }: { a: Asset }) {
+function Purposes({ a }: { a: Listed }) {
   if (a.purposes.length === 0) return <span className="text-xs text-muted-foreground">未分类</span>
   return (
     <div className="flex flex-wrap gap-1">
@@ -524,7 +526,7 @@ export function AssetOverview({ nodes, days, go }: { nodes: Node[]; days: number
   const { assets, error } = useAssets()
   if (error || !assets) return null
   const summary = summarize(nodes, assets)
-  const pending = nodes.filter((n) => pendingDecision(n, assets[n.id] ?? EMPTY_ASSET, days)).length
+  const pending = nodes.filter((n) => pendingDecision(n, assets[n.id] ?? EMPTY_LISTED, days)).length
   return (
     <Card className="gap-0 p-0">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-5 py-4">

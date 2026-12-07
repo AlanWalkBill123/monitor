@@ -740,7 +740,7 @@ fn router(app: Shared) -> Router {
         .route("/api/db/vacuum", post(api::db_vacuum))
         // Enhanced fork: asset records, admin only.
         .route("/api/assets", get(assets::list))
-        .route("/api/assets/{id}", put(assets::save))
+        .route("/api/assets/{id}", get(assets::one).put(assets::save))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.

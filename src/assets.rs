@@ -177,25 +177,74 @@ pub fn validate(mut a: Asset) -> Result<Asset, String> {
     Ok(a)
 }
 
-/// `GET /api/assets`: every stored record, by node id. Nodes without one are
-/// absent and have the defaults. A row that no longer parses -- written by a
-/// later build, say -- is left out with a warning rather than failing the page,
-/// and is not logged, since it is private.
+/// What the asset page lists for one node: the record without its free text,
+/// which only the editor shows. A record at every limit is about 26 KB, nearly
+/// all of it notes and services; 500 of them listed whole came to 13 MB and
+/// 243 ms, against what a table of short fields needs.
+#[derive(Serialize)]
+struct Listed<'a> {
+    purposes: &'a [String],
+    important: bool,
+    intent: Intent,
+    provider: &'a str,
+    free: bool,
+    recovery: Option<&'a Recovery>,
+    /// How many services the editor holds; their names stay there.
+    services: usize,
+    /// Whether there are private notes, for the same reason.
+    notes: bool,
+}
+
+/// Parses a stored row. One that no longer parses -- written by a later build,
+/// say -- reads as unset with a warning, and its content is not logged, since it
+/// is private.
+fn parse(id: i64, raw: &str) -> Option<Asset> {
+    serde_json::from_str(raw)
+        .map_err(|_| warn!("asset record of node {id} is unreadable; shown as unset"))
+        .ok()
+}
+
+/// `GET /api/assets`: every stored record in its listed form, by node id.
+/// Nodes without one are absent and have the defaults.
 pub async fn list(_: Admin, State(app): State<Shared>) -> Response {
     let rows = match app.db.node_records(PREFIX) {
         Ok(rows) => rows,
         Err(e) => return fail(e),
     };
-    let mut out = BTreeMap::new();
-    for (id, raw) in rows {
-        match serde_json::from_str::<Asset>(&raw) {
-            Ok(asset) => {
-                out.insert(id.to_string(), asset);
-            }
-            Err(_) => warn!("asset record of node {id} is unreadable; shown as unset"),
-        }
-    }
+    let parsed: Vec<(i64, Asset)> =
+        rows.iter().filter_map(|(id, raw)| Some((*id, parse(*id, raw)?))).collect();
+    let out: BTreeMap<String, Listed> = parsed
+        .iter()
+        .map(|(id, a)| {
+            let listed = Listed {
+                purposes: &a.purposes,
+                important: a.important,
+                intent: a.intent,
+                provider: &a.provider,
+                free: a.free,
+                recovery: a.recovery.as_ref(),
+                services: a.services.len(),
+                notes: !a.notes.is_empty(),
+            };
+            (id.to_string(), listed)
+        })
+        .collect();
     Json(json!({ "assets": out })).into_response()
+}
+
+/// `GET /api/assets/{id}`: node `id`'s whole record, the defaults when it has
+/// none. 404 for a node that does not exist.
+pub async fn one(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    match app.db.node(id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "节点不存在，可能已被删除"),
+        Err(e) => return fail(e),
+    }
+    let asset = match app.db.lookup(&format!("{PREFIX}{id}")) {
+        Ok(raw) => raw.and_then(|raw| parse(id, &raw)).unwrap_or_default(),
+        Err(e) => return fail(e),
+    };
+    Json(json!({ "asset": asset })).into_response()
 }
 
 /// `PUT /api/assets/{id}`: replaces node `id`'s record.
@@ -367,13 +416,17 @@ mod tests {
         const MARK: &str = "PRIVATE-MARK<img src=x onerror=alert(1)>";
         let record = json!({
             "purposes": ["出租", "落地机"], "important": true, "intent": "drop", "provider": "Example",
-            "notes": MARK, "recovery": {"enabled": true, "amount": 3, "currency": "usd", "cycle": "monthly", "note": MARK},
+            "notes": MARK, "recovery": {"enabled": true, "amount": 3, "currency": "usd", "cycle": "monthly", "note": "RECOVERY-NOTE"},
             "services": [{"name": "Vaultwarden", "note": MARK}]
         })
         .to_string();
 
         // Anonymous callers are refused both ways; a sibling site's write is refused even with the cookie.
         assert_eq!(send("GET", "/api/assets", "", false, "same-origin").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send("GET", &format!("/api/assets/{kept}"), "", false, "same-origin").await.0,
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(
             send("PUT", &format!("/api/assets/{kept}"), &record, false, "same-origin").await.0,
             StatusCode::UNAUTHORIZED
@@ -389,9 +442,28 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let (_, body) = send("GET", "/api/assets", "", true, "same-origin").await;
         let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(listed["assets"][kept.to_string()]["recovery"]["currency"], "USD");
-        assert_eq!(listed["assets"][kept.to_string()]["notes"], MARK, "markup is returned as written");
+        let mine = &listed["assets"][kept.to_string()];
+        assert_eq!(mine["recovery"]["currency"], "USD");
+        assert_eq!(
+            (mine["notes"].clone(), mine["services"].clone()),
+            (json!(true), json!(1)),
+            "the list counts free text"
+        );
+        assert!(!body.contains("PRIVATE-MARK") && !body.contains("Vaultwarden"), "and does not carry it");
         assert!(listed["assets"].get(gone.to_string()).is_none(), "defaults are not stored");
+        // The editor's read: the whole record, markup returned as written.
+        let (status, body) = send("GET", &format!("/api/assets/{kept}"), "", true, "same-origin").await;
+        assert_eq!(status, StatusCode::OK);
+        let one: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(one["asset"]["notes"], MARK);
+        assert_eq!(one["asset"]["services"][0]["name"], "Vaultwarden");
+        let (_, body) = send("GET", &format!("/api/assets/{gone}"), "", true, "same-origin").await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["asset"]["intent"],
+            "undecided",
+            "defaults"
+        );
+        assert_eq!(send("GET", "/api/assets/9999", "", true, "same-origin").await.0, StatusCode::NOT_FOUND);
 
         // Refusals: an unknown node, a bad value, a field that belongs to the node.
         assert_eq!(
@@ -416,8 +488,15 @@ mod tests {
         for (path, admin) in [("/api/nodes", false), ("/api/nodes", true), ("/api/settings", true)] {
             let (status, body) = send("GET", path, "", admin, "same-origin").await;
             assert_eq!(status, StatusCode::OK, "{path}");
-            for leak in ["PRIVATE-MARK", "Vaultwarden", "Example", "落地机", "\"intent\"", "\"recovery\""]
-            {
+            for leak in [
+                "PRIVATE-MARK",
+                "RECOVERY-NOTE",
+                "Vaultwarden",
+                "Example",
+                "落地机",
+                "\"intent\"",
+                "\"recovery\"",
+            ] {
                 assert!(!body.contains(leak), "{path} (admin {admin}) carries {leak}");
             }
         }

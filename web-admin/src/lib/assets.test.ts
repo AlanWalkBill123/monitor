@@ -6,6 +6,7 @@ import {
   costOf,
   economics,
   EMPTY_ASSET,
+  listedWithDefaults,
   monthEnd,
   monthTotals,
   pendingDecision,
@@ -129,6 +130,12 @@ assert.deepEqual([fresh.purposes, fresh.intent, fresh.important, fresh.recovery]
 assert.deepEqual(withDefaults({ intent: "keep" }).services, [], "a partial record gains the missing fields")
 s = summarize([node(1, 5, "monthly"), node(2, 5, "monthly")], {})
 assert.deepEqual([s.counts.unclassified, s.counts.unused], [2, 0])
+
+// ---- the listed form computes exactly what the full record does ----
+const listed = listedWithDefaults({ recovery: { enabled: true, amount: 9, currency: "USD", cycle: "quarterly", note: "" }, services: 3, notes: true })
+assert.deepEqual([listed.purposes, listed.intent, listed.services, listed.notes], [[], "undecided", 3, true])
+assert.deepEqual(economics(node(1, 60, "yearly"), listed), economics(node(1, 60, "yearly"), back(9, "quarterly")))
+assert.deepEqual(listedWithDefaults(undefined).services, 0)
 
 // ---- decisions pending before expiry ----
 assert.equal(pendingDecision({ expires_in: 3 }, asset(), 7), true, "undecided and due")

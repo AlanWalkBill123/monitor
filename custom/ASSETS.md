@@ -161,7 +161,8 @@ Recovery status per node:
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /api/assets` | `Admin` | `{ "assets": { "<id>": record } }` for existing nodes only |
+| `GET /api/assets` | `Admin` | `{ "assets": { "<id>": listed } }` for existing nodes only. A listed record omits the free text the table never shows: `notes` becomes a boolean and `services` a count. At 500 nodes with every field at its limit this is 507 kB in 77 ms, against 13 MB in 243 ms for whole records |
+| `GET /api/assets/{id}` | `Admin` | the whole record, or the defaults; 404 for an unknown node. The editor reads this, and so does the table's inline intent change before writing |
 | `PUT /api/assets/{id}` | `Admin` + same-origin write check + 64 KiB body limit | replaces one record; 404 for an unknown node; 400 with a Chinese message on invalid input |
 | `DELETE /api/nodes/{id}` | unchanged | also deletes `asset:node:<id>` |
 
