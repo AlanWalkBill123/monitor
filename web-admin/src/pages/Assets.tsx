@@ -204,7 +204,9 @@ const FILTERS: [FilterKey, string, (r: Row, days: number) => boolean][] = [
   ["important", "重要", (r) => r.a.important],
   ["pending", "待决定", (r) => r.a.intent === "undecided" || r.a.intent === "watch"],
   ["drop", "到期不续", (r) => r.a.intent === "drop"],
-  ["due", "即将到期", (r, days) => needsRenewal(r.n, days)],
+  // Expired or due within the reminder window: what the overview lists. The
+  // node list keeps 已过期 and 即将到期 apart; here one filter covers both.
+  ["due", "需续费", (r, days) => needsRenewal(r.n, days)],
   ["unknown", "未填成本", (r) => r.e.cost.state === "unknown"],
 ]
 
