@@ -113,6 +113,27 @@ Only these features exist on top of upstream:
    `custom/fixtures/verdicts.json`. The shared heatmap has four palettes
    (`lib/palette.ts`). Design: `custom/INSPECT.md`.
 
+9. **Exposure monitoring (`暴露面监控`, `/admin/exposure`, Phase 11).** The
+   listening TCP and bound UDP endpoints that opted-in agents report
+   (`exposure.snapshot` / `exposure.fresh`, `src/exposure.rs`), against an
+   administrator-accepted baseline, with a bounded change history and optional
+   notices through the Phase 10 channels and retry:
+   - collection is switched on only on the node (custom Linux agent edition,
+     Windows agent from 1.3.0.2); the hub can neither enable nor change it;
+   - agent input is untrusted: parsed, bounded, ordered, bound to the node;
+   - two independent collections confirm a change; only complete collections
+     establish a disappearance; unknown is never closed;
+   - local observation, declared access and external reachability are kept
+     apart; no scanner, no score;
+   - setting rows `exposure:*`, `exposure_config`, `exposure_outbox`;
+   - structured service metadata beside the asset record (`asset:svc:<id>`);
+   - `/agent/custom/<file>` relays the custom Linux edition pinned in
+     `custom-linux-agent.pin`; the official agent route is untouched.
+
+   Admin-only, off by default, nothing in `NodeView`. Design:
+   `custom/EXPOSURE.md`; the edition and its trust chain: agent repository,
+   `custom/LINUX.md`.
+
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.
 
@@ -139,7 +160,11 @@ changes.
   check (`AGENT_SIGNING_KEY`, `relayable`, `/agent/{arch}`, `install.sh`).
 - Do not weaken admin authorization, TLS verification, or signature or checksum
   verification.
-- Do not add remote shell or remote command execution features.
+- Do not add remote shell or remote command execution features. The hub
+  never switches an agent's collection on, sends it commands, or updates it.
+- Never put an agent signing key (private) anywhere in this repository, a
+  workflow or the hub. The custom Linux edition's keys are the owner's,
+  offline; the hub relays only what `custom-linux-agent.pin` names.
 - Never commit secrets, tokens, production URLs, IP addresses, or private
   configuration.
 - Never log or embed node tokens in URLs.

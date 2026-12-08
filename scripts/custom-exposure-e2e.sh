@@ -77,7 +77,7 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
 ' "$DIR/hook.bodies" "$HOOK" >"$DIR/hook.log" 2>&1 &
 PIDS="$PIDS $!"
 admin PUT /api/settings "{\"notify_webhook_url\":\"http://127.0.0.1:$HOOK/hook\"}" >/dev/null
-admin PUT /api/exposure/config '{"enabled":true,"new_tcp":true,"new_udp":true,"broadened":true,"gone":false,"required_gone":false,"cooldown_hours":24,"retention_days":90}' >/dev/null
+admin PUT /api/exposure/config '{"enabled":true,"new_tcp":true,"new_udp":true,"broadened":true,"gone":false,"required_gone":false,"cooldown_hours":24,"retention_days":90,"channels":["webhook"]}' >/dev/null
 
 node() { # name -> id, token
 	admin POST /api/nodes "{\"name\":\"$1\"}" >/dev/null

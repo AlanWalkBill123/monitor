@@ -583,3 +583,14 @@ fn history_is_bounded_by_age_and_count() {
     prune(&app);
     assert_eq!(app.db.prefixed(LOG_PREFIX).unwrap().len(), 5, "past 90 days is dropped");
 }
+
+#[test]
+fn inspect_config_stays_readable_by_custom7_and_old_exposure_config_reads_with_defaults() {
+    // custom.7 parses inspect_config with deny_unknown_fields: this build
+    // must not add to it. Its stored form is what custom.7 wrote.
+    let stored = serde_json::to_value(crate::inspect::Config::default()).unwrap();
+    assert!(stored["channels"].get("exposure").is_none());
+    let c: Config = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+    assert_eq!(c.channels, ["telegram", "webhook"]);
+    assert!(Config { channels: vec!["sms".into()], ..Config::default() }.check().is_err());
+}

@@ -18,7 +18,7 @@ export type NodeRow = {
 }
 export type Config = {
   enabled: boolean; new_tcp: boolean; new_udp: boolean; broadened: boolean; gone: boolean; required_gone: boolean
-  cooldown_hours: number; retention_days: number
+  cooldown_hours: number; retention_days: number; channels: string[]
 }
 export type Overview = { nodes: NodeRow[]; config: Config; now: number; stale_after: number }
 export type EndpointRow = {

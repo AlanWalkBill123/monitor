@@ -166,6 +166,17 @@ the workflow's.
   current pin, run the three hub workflows, merge, and release the hub with the
   next number. No agent release is involved.
 
+- **The custom Linux edition (Phase 11)** is released from the agent
+  repository in two stages with the owner's offline signature
+  (`custom-linux-build`, then `custom-linux-publish`; agent `custom/LINUX.md`).
+  The hub does not bundle it. To relay it at `/agent/custom/<file>`, write
+  `custom-linux-agent.pin` (`<version> custom-linux-v<version> <x86_64
+  manifest sha256> <aarch64 manifest sha256>`, the hashes of the published
+  `.manifest` files) on a branch, run custom-ci, merge, release the hub.
+  Without a pin the route answers 404; nodes can always fetch from GitHub.
+- **Windows agent 1.3.0.2** (exposure collection) is released with the
+  agent's `custom-release` as before, then pinned in `windows-agent.pin`.
+
 The hub never bundles an unreleased or unverified agent. Release builds only
 take `windows-agent.pin`. Test builds (`--artifact`, `WINDOWS_AGENT_TEST_BUILD`)
 are labelled 测试构建 and exist only in the e2e workflow.
@@ -216,6 +227,14 @@ Agent first, if both are being released; see above.
 | agent publish: attestation done, release failed | no tag | Rerun the failed job (the guard allows it: no tag yet) |
 
 Never delete or overwrite a published tag or image. Publish the next N instead.
+
+### Binary sizes recorded (correction, Phase 11)
+
+The custom.7 release notes state the hub binary grew by +299 kB (+3.36%)
+amd64 and +217 kB (+2.76%) arm64. Measured on the published release assets
+against custom.6, it grew by **+401,792 bytes (+4.51%) amd64** and
+**+291,072 bytes (+3.69%) arm64**. Per the owner's decision the published
+notes stay as they are; these are the figures of record.
 
 ## Production
 

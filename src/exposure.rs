@@ -93,6 +93,10 @@ pub struct Config {
     /// No second notice for the same endpoint and kind within this many hours.
     pub cooldown_hours: u32,
     pub retention_days: u32,
+    /// Channel ids (`inspect::CHANNELS`) the notices go to. Kept here rather
+    /// than in `inspect_config`, which custom.7 parses with
+    /// `deny_unknown_fields`: a rollback must keep reading it.
+    pub channels: Vec<String>,
 }
 
 impl Default for Config {
@@ -106,6 +110,7 @@ impl Default for Config {
             required_gone: false,
             cooldown_hours: 24,
             retention_days: 90,
+            channels: crate::inspect::CHANNELS.map(String::from).to_vec(),
         }
     }
 }
@@ -117,6 +122,9 @@ impl Config {
         }
         if !(7..=365).contains(&self.retention_days) {
             return Err("变化记录保留 7 到 365 天".into());
+        }
+        if self.channels.iter().any(|c| !crate::inspect::CHANNELS.contains(&c.as_str())) {
+            return Err("未知的通知渠道".into());
         }
         Ok(())
     }
@@ -967,7 +975,7 @@ async fn send_outbox(app: &App) {
         app.db.nodes().map(|n| n.into_iter().map(|n| (n.id, n.name)).collect()).unwrap_or_default();
     let routes = crate::inspect::config(app);
     let mut notes = Vec::new();
-    for id in routes.channels.of("exposure") {
+    for id in &config(app).channels {
         notes.push((id.clone(), note_for(app, &changes, &names, budget(id))));
     }
     let mut records: Vec<DeliveryRecord> = if notes.is_empty() {

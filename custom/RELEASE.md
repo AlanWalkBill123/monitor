@@ -64,8 +64,14 @@ an agent release.
    test build. Those are labelled 测试构建 in the panel and come only from
    `scripts/windows-agent.sh --artifact`.
 
-The hub never fetches an agent at runtime. A new agent release needs a pin
-bump and a hub release.
+The hub never fetches the Windows agent at runtime. A new agent release
+needs a pin bump and a hub release.
+
+The custom Linux agent edition (Phase 11) is not bundled. `custom-linux-agent.pin`
+names the one release `/agent/custom/<file>` may relay (fetched from GitHub,
+checked against the pinned manifest hashes); it is empty until the owner has
+published a signed release. See `custom/EXPOSURE.md` and the agent's
+`custom/LINUX.md`.
 
 ## Publishing a release (owner)
 

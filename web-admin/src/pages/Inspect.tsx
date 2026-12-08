@@ -29,7 +29,7 @@ type Config = {
   channels: Record<Route, string[]>
   retry: boolean
 }
-type Route = "daily" | "weekly" | "alerts" | "recovery" | "exposure"
+type Route = "daily" | "weekly" | "alerts" | "recovery"
 type Summary = { id: string; kind: string; trigger: string; generated_at: number; from: number; to: number; title: string; status: string; issues: number; obligations: number; took_ms: number }
 type Retried = { at: number; ok: boolean; definite: boolean; error: string }
 type Delivery = { id: string; channel: string; ok: boolean; definite: boolean; attempts: number; error: string; at: number; retry_at: number | null; retry: Retried | null }
@@ -47,7 +47,7 @@ type Overview = {
 }
 
 const CHANNEL: Record<string, string> = { telegram: "Telegram", webhook: "Webhook（如企业微信）" }
-const ROUTES: [Route, string][] = [["daily", "每日报告"], ["weekly", "每周报告"], ["alerts", "异常告警和提醒"], ["recovery", "恢复通知"], ["exposure", "暴露面变化"]]
+const ROUTES: [Route, string][] = [["daily", "每日报告"], ["weekly", "每周报告"], ["alerts", "异常告警和提醒"], ["recovery", "恢复通知"]]
 // Each channel's limit, as the hub cuts the text: Telegram counts UTF-16
 // units up to 4096, the webhook is held to 1,900 bytes for WeCom's 2,048.
 const units = (s: string) => s.length

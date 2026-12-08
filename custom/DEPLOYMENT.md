@@ -264,6 +264,34 @@ settings.
     are not sent in arrears.
   - An alert left open is re-evaluated: it recovers, or stays active with no
     duplicate notice.
+- `v1.6.0-custom.7` → `v1.6.0-custom.8` (暴露面监控, Phase 11) is a drop-in
+  image change, with the same schema (15):
+  - Nothing changes for nodes until an agent that supports exposure
+    collection reports with collection switched on, locally. Official Linux
+    agents read 不支持, the bundled Windows agent before 1.3.0.2 likewise.
+  - Notices are off by default; the first complete collection of each node
+    becomes a baseline to review, without a notice.
+  - New `setting` rows: `exposure:node:<id>`, `exposure:log:*`,
+    `exposure_config`, `exposure_outbox`, and `asset:svc:<id>` for service
+    details. `inspect_config` is not changed: exposure notices choose their
+    channels in `exposure_config`.
+  - The bundled Windows agent and `custom-linux-agent.pin` depend on what is
+    released and pinned for custom.8; see its release notes.
+- **Rolling back from custom.8 to custom.7:** change the image in place.
+  - custom.7 ignores the new rows. Service details are not shown and are
+    kept; the asset records themselves are unchanged and custom.7 reads them.
+  - Agents keep reporting metrics: an agent sends exposure messages only to a
+    hub that announces it reads them, and custom.7 does not.
+  - 巡检报告 settings are untouched by custom.8 and read by custom.7 as
+    they were. An exposure notice whose one retry is still queued in
+    `inspect_retry` (at most 15 minutes old) is retried by custom.7 through
+    the alert channels, and custom.7 then rewrites that one change row in its
+    own shape: the change keeps its time and kind but loses its endpoint
+    details in the history. Roll back outside such a window, or accept it.
+  - On return, each node's baseline and history are as they were; the
+    agents' next collections continue them (an older run's messages are
+    refused, newer ones taken). Changes during the rollback are confirmed
+    afresh, never notified twice.
 
 ## Image visibility (first release only)
 

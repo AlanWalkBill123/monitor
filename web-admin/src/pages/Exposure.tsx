@@ -73,7 +73,7 @@ function Settings({ config, onClose, onSaved }: { config: Config; onClose: () =>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>暴露面通知</DialogTitle>
-          <DialogDescription>变化总会记录在下方历史里；这里决定哪些变化要发通知。渠道在「巡检报告 → 设置」的「暴露面变化」一行选择，失败时沿用巡检的一次自动重试。</DialogDescription>
+          <DialogDescription>变化总会记录在节点的变化记录里；这里决定哪些变化要发通知、发到哪里。渠道在「通知」页配置，失败时沿用巡检报告的一次自动重试设置。</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           {sw("enabled", "发送暴露面通知", "默认关闭")}
@@ -83,6 +83,16 @@ function Settings({ config, onClose, onSaved }: { config: Config; onClose: () =>
             {sw("broadened", "绑定范围扩大", "如 127.0.0.1 → 0.0.0.0")}
             {sw("required_gone", "必需端点消失", "只针对基线中标为必需的端点")}
             {sw("gone", "任意端点消失", "默认只记录")}
+            <div className="flex flex-wrap items-center gap-4 text-sm">
+              <span className="text-muted-foreground">发往</span>
+              {[["telegram", "Telegram"], ["webhook", "Webhook（如企业微信）"]].map(([id, label]) => (
+                <label key={id} className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={c.channels.includes(id)}
+                    onChange={() => setC({ ...c, channels: c.channels.includes(id) ? c.channels.filter((x) => x !== id) : [...c.channels, id] })} />
+                  {label}
+                </label>
+              ))}
+            </div>
             <p className="text-xs text-muted-foreground">仅本机（loopback）的变化只记录不通知。离线、未开启、不完整或失败的采集不会产生「消失」或「恢复」通知。</p>
           </div>
           <div className="grid grid-cols-2 gap-3">

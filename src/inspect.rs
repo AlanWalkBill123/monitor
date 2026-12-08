@@ -142,26 +142,13 @@ pub struct Routes {
     pub weekly: Vec<String>,
     pub alerts: Vec<String>,
     pub recovery: Vec<String>,
-    /// Enhanced fork (Phase 11): 暴露面监控's change notices.
-    #[serde(default = "every_channel")]
-    pub exposure: Vec<String>,
-}
-
-fn every_channel() -> Vec<String> {
-    CHANNELS.map(String::from).to_vec()
 }
 
 impl Default for Routes {
     /// Every channel, as the existing notifications use.
     fn default() -> Self {
         let all: Vec<String> = CHANNELS.map(String::from).to_vec();
-        Routes {
-            daily: all.clone(),
-            weekly: all.clone(),
-            alerts: all.clone(),
-            recovery: all.clone(),
-            exposure: all,
-        }
+        Routes { daily: all.clone(), weekly: all.clone(), alerts: all.clone(), recovery: all }
     }
 }
 
@@ -171,7 +158,6 @@ impl Routes {
             "daily" => &self.daily,
             "weekly" => &self.weekly,
             "recovery" => &self.recovery,
-            "exposure" => &self.exposure,
             _ => &self.alerts,
         }
     }
@@ -1328,7 +1314,16 @@ async fn run_retries(app: &App, now: i64) {
     let c = config(app);
     let configured = crate::notify::channel_ids(app);
     for r in due {
-        let selected = c.retry && r.routes.iter().any(|k| c.channels.of(k).contains(&r.channel));
+        // Enhanced fork (Phase 11): 暴露面监控 chooses its channels in its own
+        // settings, leaving inspect_config as custom.7 parses it.
+        let selected = c.retry
+            && r.routes.iter().any(|k| {
+                if k == "exposure" {
+                    crate::exposure::config(app).channels.contains(&r.channel)
+                } else {
+                    c.channels.of(k).contains(&r.channel)
+                }
+            });
         let outcome = if !selected {
             RetryOutcome {
                 at: now,
@@ -2699,7 +2694,6 @@ mod tests {
             weekly: ids(&["webhook"]),
             alerts: ids(&["telegram", "webhook"]),
             recovery: ids(&["telegram"]),
-            exposure: ids(&["webhook"]),
         };
         app.db.set(CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
         let stored = |app: &crate::App| -> Vec<Report> {
