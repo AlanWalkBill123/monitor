@@ -128,7 +128,9 @@ Pass 'upgrade command: no token needed, configuration kept, reconnected'
 # ---- Phase 11: exposure collection by the installed service (LocalService) ----
 # Off by default: the hub learns from the hello that it is supported, not on.
 $node = $id
+SignIn
 Start-Sleep 3
+Write-Host "nodes still readable: $((Api '/nodes').nodes.Count)"
 $seen = Api "/exposure/$node"
 Write-Host "exposure view of node ${node}: state $($seen.state), collector $($seen.collector | ConvertTo-Json -Compress)"
 WaitFor { (Api "/exposure/$node").state -eq 'disabled' } 'the node reported as supported, collection off'
