@@ -96,4 +96,6 @@ jobs:
             echo '```'
             cat exposure-out/webhook-notice.txt
             echo '```'
+            echo
+            cat exposure-out/memory.txt
           } >> "$GITHUB_STEP_SUMMARY"

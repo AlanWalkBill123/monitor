@@ -111,7 +111,8 @@ MONITOR_EXPOSURE=1 "$AGENT" --server "$URL" --token "$CTOKEN" --interval 5 >"$DI
 APID=$!
 PIDS="$PIDS $APID"
 "$OLD" --server "$URL" --token "$OTOKEN" --interval 5 >"$DIR/old.log" 2>&1 &
-PIDS="$PIDS $!"
+OPID=$!
+PIDS="$PIDS $OPID"
 
 state() { admin GET "/api/exposure/$1" | jq -r .state; }
 wait_for "the first snapshot" 60 sh -c "[ \"\$(curl -fsS -H 'Cookie: $COOKIE' $URL/api/exposure/$CID | jq -r .state)\" = ok ]"
@@ -176,6 +177,9 @@ grep -q '不代表公网可达' "$DIR/hook.bodies" || fail "the notice does not 
 [ "$(grep -c '17010' "$DIR/hook.bodies")" = 1 ] || fail "notified more than once"
 [ "$(grep -c '17001' "$DIR/hook.bodies" || true)" = 0 ] || fail "the initial baseline was notified"
 pass "one plain-text webhook notice, none for the initial baseline"
+mem() { awk '/^VmRSS|^VmHWM/ { printf "%s %s kB  ", $1, $2 }' "/proc/$1/status"; }
+echo "memory: custom agent, exposure on: $(mem "$APID")| agent without exposure: $(mem "$OPID")"
+[ -n "$OUT" ] && echo "custom agent, exposure on: $(mem "$APID"); agent without exposure: $(mem "$OPID")" >"$OUT/memory.txt"
 [ -n "$OUT" ] && cp "$DIR/hook.bodies" "$OUT/webhook-notice.txt"
 
 # Accept it; switch collection off; nothing is taken as closed.
