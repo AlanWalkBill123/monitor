@@ -128,20 +128,21 @@ Pass 'upgrade command: no token needed, configuration kept, reconnected'
 # ---- Phase 11: exposure collection by the installed service (LocalService) ----
 # Off by default: the hub learns from the hello that it is supported, not on.
 $node = $id
-SignIn
-Start-Sleep 3
-Write-Host "nodes still readable: $((Api '/nodes').nodes.Count)"
-$seen = Api "/exposure/$node"
+# A session of its own, sent as a plain Cookie header (as the Linux tests do).
+$login = Invoke-WebRequest -UseBasicParsing "$Hub/api/auth/login" -Method Post -ContentType 'application/json' -Body (@{ password = $Password } | ConvertTo-Json)
+$cookie = (@($login.Headers['Set-Cookie']) | Where-Object { $_ -like 'monitor_session=*' } | Select-Object -First 1).Split(';')[0]
+function Expo($path) { Invoke-RestMethod "$Hub/api$path" -Headers @{ Cookie = $cookie } }
+$seen = Expo "/exposure/$node"
 Write-Host "exposure view of node ${node}: state $($seen.state), collector $($seen.collector | ConvertTo-Json -Compress)"
-WaitFor { (Api "/exposure/$node").state -eq 'disabled' } 'the node reported as supported, collection off'
+WaitFor { (Expo "/exposure/$node").state -eq 'disabled' } 'the node reported as supported, collection off'
 $exe = Join-Path (Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'Monitor Agent') 'monitor-agent.exe'
 $tcp = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 17101); $tcp.Start()
 $tcp6 = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::IPv6Loopback, 17102); $tcp6.Start()
 $udp = [System.Net.Sockets.UdpClient]::new(17103)
 # Switched on by an Administrator on the node, the only place it can be.
 & $exe install --exposure on | Write-Host
-WaitFor { (Api "/exposure/$node").state -eq 'ok' } 'the first exposure snapshot from the service' 120
-$d = Api "/exposure/$node"
+WaitFor { (Expo "/exposure/$node").state -eq 'ok' } 'the first exposure snapshot from the service' 120
+$d = Expo "/exposure/$node"
 foreach ($k in @('t|0.0.0.0|17101', 't|::1|17102', 'u|0.0.0.0|17103')) {
     if (-not ($d.endpoints | Where-Object { $_.key -eq $k })) { Fail "the service's snapshot lacks $k" }
 }
@@ -155,8 +156,8 @@ Pass "the LocalService service (SeChangeNotifyPrivilege only) reports every test
 $public = (Invoke-WebRequest -UseBasicParsing "$Hub/api/nodes").Content
 if ($public -match '17101|exposure') { Fail 'the public node list carries exposure data' }
 & $exe install --exposure off | Write-Host
-WaitFor { (Api "/exposure/$node").state -eq 'disabled' } 'collection off'
-if (-not ((Api "/exposure/$node").endpoints | Where-Object { $_.key -eq 't|0.0.0.0|17101' })) { Fail 'switching off dropped what was seen' }
+WaitFor { (Expo "/exposure/$node").state -eq 'disabled' } 'collection off'
+if (-not ((Expo "/exposure/$node").endpoints | Where-Object { $_.key -eq 't|0.0.0.0|17101' })) { Fail 'switching off dropped what was seen' }
 Pass 'switched off on the node: recorded as disabled, the last view kept, nothing read as closed'
 $tcp.Stop(); $tcp6.Stop(); $udp.Close()
 
