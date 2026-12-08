@@ -237,13 +237,24 @@ settings.
   - Reports and alerts go only to the channels under 通知. Check 设置 → 时区
     first: reports run at their local time in the hub's zone (UTC when unset,
     as for the collection summary).
-  - Use 预览 to see a report without sending it, then 发送测试 to check the
-    channel. The owner's WeChat webhook receives the event values
-    `report_daily`, `report_weekly` and `anomaly` through its existing
-    template.
+  - **Channels per kind:** 巡检报告 → 设置 → 通知渠道 has a row each for
+    每日报告, 每周报告, 异常告警和提醒 and 恢复通知, with Telegram and Webhook
+    ticked by default. To use Telegram as the primary channel, untick
+    Webhook in the rows you want on Telegram only; switching later to WeChat
+    is the same change, with no restart or release. The offline, traffic,
+    expiry and collection notifications keep going to every configured
+    channel, as before.
+  - Use 预览 to see a report without sending it (each channel's text is shown
+    with its size), then 发送测试, which goes to the channels ticked for that
+    report. Telegram receives plain text (no Markdown or HTML). The WeChat
+    webhook receives the event values `report_daily`, `report_weekly` and
+    `anomaly` through its existing template, as plain text.
+  - A definite delivery failure is retried once after 15 minutes on that
+    channel only (设置 → 发送失败时自动重试一次); a timeout is marked
+    「结果不确定」 and not retried.
   - New `setting` rows: `inspect_config`, `inspect_state`, `inspect_alerts`,
-    `inspect:report:*` and `inspect:alert:*`, bounded by retention (well
-    under 1 MB at the defaults).
+    `inspect_retry`, `inspect:report:*` and `inspect:alert:*`, bounded by
+    retention (well under 1 MB at the defaults).
   - The heatmap's default colours change to green → yellow → orange → red.
     The former blue is one of the four choices, kept per browser.
 - **Rolling back from custom.7 to custom.6:** change the image in place.

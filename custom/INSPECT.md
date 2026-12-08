@@ -27,11 +27,34 @@ agent. Agents, probe targets and intervals are unchanged.
 | Window | the previous completed local day `[D-1 00:00, D 00:00)` | the previous completed Monday–Sunday |
 | Zone | the hub's (设置 → 时区), shown on the page | same |
 | Resources | minute rows, as 资源分析 for 24 h | hourly rows, as 资源分析 for 7 d (P95 of hourly means) |
-| Network | single probe results, as 网络分析 for 24 h | single probe results, as 网络分析 for 7 d, with the previous week as the comparison |
+| Network | single probe results, as 网络分析 for 24 h | **hourly rows** for the whole week and for the week before (see below) |
 | Sections (selectable) | 节点状态, 资源, 网络, 待办 (renewals and collections, overdue included), 费用 | 费用, 资源, 网络, 建议关注 |
 | Quiet option | 只在有异常或待办时发送 (default on): a quiet day is stored as `quiet`, not sent | — |
 
 A daylight-saving day is 23 or 25 hours long, and its window is exactly that.
+
+**The weekly network section reads hours.** Single probe results are kept
+for 7 days. On Monday at 09:00 the previous week began 7 days and 9 hours
+earlier, so its first 9 hours are already gone from them (more when the
+report runs later in the week). Read from single results, the section would
+present six and a half days as the week. It therefore reads `ping_hour`,
+which holds the whole week, at one resolution for the week and for the week
+before it, as 网络分析 does for 30 days:
+- P50 is the hourly-median approximation (≈); there is no connection P95,
+  mean or spike count, and the line says so: 「小时汇总（P50≈，无单次连接 P95
+  和尖峰）」. Nodes are then 证据有限 rather than 稳定, as on 网络分析.
+- Failure rates stay exact, because hours keep exact counts.
+- Any node × target with recorded rounds below 90% of the week is counted
+  and named with its lowest coverage, in both reports. Resources do the same
+  in the weekly report.
+- When the hub's retention (设置 → 数据保留) is shorter than the report's
+  reach, the resource and network sections open with 「数据只保留 N 天，本期
+  开头已被清理，统计不完整」.
+
+`the_weekly_report_reads_a_whole_week_past_the_raw_retention` builds the
+weekly report at a Monday 09:00 with single results pruned to 7 days: single
+results hold fewer than the week's 10,080 rounds, hours hold all of them, and
+the report reads hours and reports no gap.
 
 - **节点状态:** online now, offline nodes, and nodes with less than 90%
   coverage in the window.
@@ -68,12 +91,21 @@ A daylight-saving day is 23 or 25 hours long, and its window is exactly that.
 **Snapshots.** Every stored report is a snapshot. It is not recomputed
 later, and the page says so.
 
-**Messages.** A message is concise Chinese plain text: the title, the counts,
-then each section.
-- Each section is shortened evenly until the whole fits in 1,900 bytes
-  (WeCom allows 2,048). That way a long list cannot push the money section
-  out.
-- The full report stays in the panel.
+**Messages.** A message is concise Chinese plain text with emoji and line
+breaks: the title, the counts, then each section. Each channel gets its own
+text, cut to its own limit:
+
+| Channel | Limit used | Format |
+|---|---|---|
+| Telegram | 3,800 UTF-16 units (the Bot API counts UTF-16 up to 4,096; the rest is left for the title and the text template) | plain text: the hub's Telegram messages carry no `parse_mode`, so nothing is interpreted and nothing needs escaping |
+| Webhook (WeCom and others) | 1,900 bytes (WeCom allows 2,048, Discord 2,000 characters) | plain text through the configured body template, JSON-escaped |
+
+- Each section is shortened evenly until the whole fits, so a long list
+  cannot push the money section out. A section keeps up to 20 items in the
+  snapshot; Telegram usually has room for all of them, the webhook text shows
+  fewer and says how many lines were left out.
+- The full report stays in the panel, which shows each channel's text with
+  its size.
 - When `--site` is set and 通知里附面板链接 is on, the last line is
   `<site>/admin/inspect`, which carries no token.
 
@@ -123,7 +155,7 @@ normal ──breach──▶ pending ──N breaches in a row──▶ active �
 
 | Setting | Default |
 |---|---|
-| Confirmation, N | 3 evaluations (45 minutes of breach after the first) |
+| Confirmation, N | 3 evaluations, 30 minutes apart first to last |
 | Recovery, M | 2 evaluations |
 | Cooldown | 6 h: a condition that returns within 6 h of recovering is tracked and logged as `suppressed`, not notified |
 | Unresolved reminder, R | 24 h; 0 is never |
@@ -132,9 +164,24 @@ normal ──breach──▶ pending ──N breaches in a row──▶ active �
 - **Identity:** the id is the node plus the metric, and the probe as well
   for network conditions. It is stable across restarts and renames, and the
   label is refreshed.
-- **Grouping:** every event of one evaluation goes into one message, grouped
-  as 新出现 / 仍未恢复 / 已恢复, with at most 8 lines per group. The webhook
-  event is `anomaly`.
+- **Grouping:** every event of one evaluation goes into one message per
+  channel, grouped as 新出现 / 仍未恢复 / 已恢复, with at most 8 items per
+  group for the webhook and 24 for Telegram. The webhook event is `anomaly`.
+  Alerts and reminders go to the channels chosen for 异常告警, recoveries to
+  those chosen for 恢复通知; a channel in both gets one message with both.
+- **Overlapping windows, not continuous load.** Each evaluation looks at the
+  last hour, every 15 minutes, so consecutive windows overlap by 45 minutes.
+  Three breaching evaluations in a row mean the condition recurred over about
+  1.5 hours, not that it held every minute, and a CPU P95 at 80% needs only 3
+  of an hour's 60 minutes at 80%. The message therefore says:
+  - for CPU and memory, the **mean** beside the P95 (P95 high and mean low is
+    bursts; both high is sustained load);
+  - for a new alert, when the first breaching window began, how many
+    evaluations breached in a row and the span they cover:
+    「21:16 起连续 3 次检查超出，覆盖约 1.5 小时」;
+  - for a reminder, the evaluations with data since then and how many of
+    them breached: 「自 12-06 21:16 起，有数据的 96 次检查中 90 次超出」;
+  - one closing line explaining the overlap and the P95/mean reading.
 - **Persistence:** the open alerts and recent recoveries live in
   `inspect_alerts`, written *before* anything is sent. A crash during
   delivery therefore never notifies twice, though it may drop that one
@@ -149,7 +196,17 @@ and stops.
   its time, and, for the weekly report, it is the right weekday. It must also
   not have run for that local date: `inspect_state.daily_last` or
   `weekly_last`.
-- **Marked before building:** a crash mid-report does not send it twice.
+- **Analysis slot busy:** the report stays due and the next minute's check
+  tries again. Contention delays a report; it never skips it (unless it
+  lasts past the end of the day).
+- **Build attempts:** each scheduled build is counted (`inspect_state.tries`)
+  before it starts. A build that fails is stored as a report with status
+  `build_failed` and the error, which is distinct from a delivery failure, and
+  is tried again 15 minutes later, 3 times in all on that day. A build that
+  crashes the hub counts as an attempt, so it cannot loop.
+- **Marked done before sending:** once a build succeeds, the day is marked
+  done before anything is sent, so a crash while sending does not send it
+  twice.
 - **Missed windows:** there is no backlog.
   - A hub down at 09:00 that returns the same day sends that day's report
     late.
@@ -173,32 +230,85 @@ and stops.
 
 ## Delivery
 
-`notify::deliver_now` sends to each configured channel, with the existing
-retries for each channel. It is not the queue the upstream alerts use, so
-inspection traffic cannot delay or drop them. Every outcome is recorded per
-channel: delivered or failed, attempts, and the error.
+`notify::deliver_to` sends each channel its own message, immediately. It is
+not the queue the upstream alerts use, so inspection traffic cannot delay or
+drop them, and the offline, traffic, expiry, sign-in and collection
+notifications keep their routing: every configured channel, as before.
+
+### Channel selection
+
+巡检报告 → 设置 → 通知渠道 chooses, among the channels configured under 通知,
+where each kind goes:
+
+| Kind | Default |
+|---|---|
+| 每日报告 | Telegram and Webhook |
+| 每周报告 | Telegram and Webhook |
+| 异常告警和提醒 | Telegram and Webhook |
+| 恢复通知 | Telegram and Webhook |
+
+- The setting is `inspect_config.channels` (`daily`, `weekly`, `alerts`,
+  `recovery`, each a list of `telegram` / `webhook`). It takes effect on the
+  next message, with no restart.
+- A channel selected but not configured is skipped, and the page says so. An
+  empty list sends that kind nowhere (it is still built and stored).
+- Credentials are those of 通知; nothing new is stored.
+
+### Outcomes and the one automatic retry
+
+Every outcome is recorded per channel: delivered or not, attempts, the
+error, and whether the failure was **definite** or **uncertain**.
+
+| Outcome | When | Retried? |
+|---|---|---|
+| delivered | 2xx | — |
+| definite failure | the far end answered with an error (4xx, 5xx), or no connection was made | once, 15 minutes later, that channel only |
+| uncertain | timed out, or the connection broke after the request went out: it may have arrived | **no**; recorded as 「结果不确定」 with 「可能已送达」 |
+
+- Within the first send, a channel is tried again at once (up to 3 times,
+  10 s apart) only after a definite, transient failure (429, 5xx, no
+  connection), as before. An uncertain outcome is no longer repeated there.
+- **The automatic retry** (设置 → 发送失败时自动重试一次, on by default): a
+  scheduled report or an alert notification that failed definitely on a
+  channel is queued in `inspect_retry` with the exact text that failed, and
+  sent once more 15 minutes later to that channel only. Channels that
+  succeeded are never sent again. The queue survives restarts; an entry is
+  taken off before it is sent, so a crash mid-retry loses it rather than
+  sending a third time. At most 50 entries are kept.
+- The retry is skipped (and recorded as not retried) when the channel has
+  since been removed, deselected for that kind, or retries switched off.
+- The original failure and the retry's result are both kept on the delivery
+  record, and the status is recomputed.
+- Test sends and 重新发送 are not retried automatically. 重新发送 keeps the
+  earlier outcome under 之前的发送 (up to 10) and drops a pending automatic
+  retry for that report, since it replaces it.
 
 | Status | Meaning |
 |---|---|
 | `not_sent` | built and not sent (a preview, or 保存到历史) |
 | `quiet` | a scheduled daily report with nothing to say, under 只在有异常或待办时发送 |
-| `sent` / `partial` / `failed` | every channel / some / none returned success |
-| `no_channel` | no channel configured: stored, not sent |
+| `build_failed` | the report could not be built (nothing was sent); see Scheduling |
+| `sent` / `partial` | every channel / some channels delivered (after any retry) |
+| `retrying` | nothing delivered yet; a retry is queued |
+| `uncertain` | nothing confirmed, and at least one outcome is uncertain |
+| `failed` | every channel failed definitely |
+| `no_channel` | no selected channel is configured: stored, not sent |
 | `suppressed` | an alert inside its cooldown |
 | `off` | a recovery with recovery notices off, or a closed condition |
 
 - **No exactly-once guarantee.** "Delivered" means the service returned
-  success. A retry after a lost response can duplicate a message.
-- **Retries:** a failed scheduled report is not retried automatically.
-  重新发送 on its snapshot sends it again. A failed alert is retried by its
-  next reminder.
+  success. An uncertain outcome is not retried automatically for this reason.
 - **Payload contracts are unchanged.** The webhook still receives `event`,
-  `node`, `title` and `message`, through the same template. The new event
-  values are `report_daily`, `report_weekly` and `anomaly`.
-- **Escaping:** values are substituted in one pass and JSON-escaped, so a
+  `node`, `title` and `message` through the same template, and Telegram the
+  same `chat_id` and `text`. The new event values are `report_daily`,
+  `report_weekly` and `anomaly`.
+- **Escaping:** Telegram text is plain (no parse mode), so names arrive as
+  typed. Webhook values are substituted in one pass and JSON-escaped, so a
   node or project name containing `"`, `{{site}}` or markup arrives as text.
-  A router test sends such a name to a real local webhook. A channel template
-  that renders Markdown renders such names as upstream alerts do.
+  Tests send such names to a local Telegram endpoint and a local webhook.
+- **Tests never reach a real service.** The Telegram base URL is replaced
+  only in test builds (`#[cfg(test)]`); a release build always calls
+  `api.telegram.org`, and nothing at run time can change that.
 
 ## Preview, manual runs, test send
 
@@ -210,7 +320,7 @@ changes `inspect_state`, the alert state, or a future scheduled send.
 | 预览每日 / 预览每周 | ✓ | — | — |
 | 保存到历史 (from a preview) | ✓ | ✓ (`manual`) | — |
 | 发送测试 (from a preview) | ✓ | ✓ (`test`) | ✓ |
-| 重新发送 (a stored snapshot) | — | updates its delivery record | ✓ |
+| 重新发送 (a stored snapshot) | — | updates its delivery record, keeping the earlier one | ✓ (no automatic retry) |
 
 ## Storage and retention
 
@@ -219,24 +329,25 @@ Everything is stored in `setting` rows: no schema change and no new table.
 | Key | Content | Size |
 |---|---|---|
 | `inspect_config` | settings | ~0.5 kB |
-| `inspect_state` | last daily/weekly date, last evaluation slot | ~60 B |
+| `inspect_state` | last daily/weekly date, last evaluation slot, today's build attempts | ~60–150 B |
+| `inspect_retry` | queued retries with their text | ≤ 50 × ~2–4 kB, usually empty |
 | `inspect_alerts` | open alerts, recent recoveries for the cooldown | ~0.2 kB per open alert |
-| `inspect:report:<ts>-<kind>` | one snapshot | 2–3 kB (13 or 500 nodes alike: lists are capped) |
-| `inspect:alert:<ts>-<seq>` | one alert event | ~0.15 kB |
+| `inspect:report:<ts>-<kind>` | one snapshot, with each channel's text | 6–10 kB (13 or 500 nodes alike: lists are capped at 20 items) |
+| `inspect:alert:<ts>-<seq>` | one alert event, with its per-channel delivery records | ~0.15 kB, ~0.5 kB when sent |
 
 - **Retention:** 30 days of daily reports, 12 weeks of weekly reports and
   90 days of alert events, all configurable. Pruning runs after each stored
   report, each evaluation and each settings change, and alert events are also
   capped at 5,000.
-- **At the defaults, roughly:** 42 reports × 3 kB plus the alert events,
+- **At the defaults, roughly:** 42 reports × 10 kB plus the alert events,
   well under 1 MB.
 
 ## API (admin only)
 
 | Route | |
 |---|---|
-| `GET /api/inspect` | settings, defaults, schedule state, zone, channel presence, report summaries, open alerts, the latest 200 alert events |
-| `PUT /api/inspect/config` | settings, validated: time `HH:MM`, weekday 1–7, known sections, confirmation and recovery 1–24, cooldown ≤ 168 h, reminder ≤ 720 h, bounded retention |
+| `GET /api/inspect` | settings, defaults, schedule state, zone, configured channel ids, report summaries, open alerts, the latest 200 alert events, queued retries (without their text) |
+| `PUT /api/inspect/config` | settings, validated: time `HH:MM`, weekday 1–7, known sections, channel ids `telegram`/`webhook` only, confirmation and recovery 1–24, cooldown ≤ 168 h, reminder ≤ 720 h, bounded retention |
 | `POST /api/inspect/run` | `{kind: daily\|weekly, send?, keep?}` |
 | `GET /api/inspect/reports/{id}` | one snapshot |
 | `POST /api/inspect/reports/{id}/send` | send a snapshot again |
@@ -274,15 +385,16 @@ Same machine as the Phase 8/9 measurements.
 
 | | Realistic (13 nodes, 3 targets) | Stress (500 nodes × 3 targets, 15.1 M results, 5 M minute rows) |
 |---|---|---|
-| Daily report | 111 ms | 6.1 s (5.9 s CPU) |
-| Weekly report | 137 ms | 13.5 s (13.3 s CPU) |
-| One alert evaluation | — | 0.85 s with all 500 online (6,000 conditions), 4 ms all offline |
+| Daily report | 71–111 ms | 5.2–6.4 s |
+| Weekly report | 26–30 ms (hourly network rows) | 2.1 s (13.5 s before the weekly network section moved to hours) |
+| One alert evaluation | 11 ms | 0.85–1.05 s with all 500 online (6,000 conditions), 4–8 ms all offline |
 | Hub RSS | — | 34 MB idle, 118 MB peak while building |
 | Writes during continuous weekly builds | — | median 0.7 ms, worst 125 ms (idle worst 5 ms) |
-| Database growth | ~3 kB per report, ~0.15 kB per alert event | same |
+| Database growth | ~10 kB per report, ~0.5 kB per notified alert event | same |
 
-At the stress scale, the weekly build holds one of the two analysis slots for
-about 13 s once a week.
+At the stress scale, the daily build holds one of the two analysis slots for
+about 6 s once a day and the weekly build about 2 s once a week. RSS and
+write latency were measured with the raw weekly build, the heavier one.
 
 ## Limitations
 
@@ -290,7 +402,10 @@ about 13 s once a week.
   comparison.
 - Alerts judge one hour. A condition shorter than the confirmation period is
   never notified. That is deliberate.
-- A failed scheduled report is not retried automatically.
+- One automatic retry only, of definite failures. An uncertain delivery
+  (timeout) is not retried, so it may be missing; 重新发送 is the remedy.
+- The weekly network section is at hourly resolution: no connection P95 or
+  spike counts for the week (the daily report keeps them).
 - Changing the hub's zone can skip or repeat one report.
 - Plain text only: a channel template that renders Markdown may format
   administrator-provided names.

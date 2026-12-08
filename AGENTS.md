@@ -103,6 +103,10 @@ Only these features exist on top of upstream:
    - a persisted schedule in the hub's zone, with no backlog of missed
      reports;
    - bounded snapshots in `setting` rows (`inspect_*`, `inspect:`).
+   - channels chosen per kind (daily, weekly, alerts, recovery) among those
+     configured under 通知, each with its own plain-text limit; one
+     automatic retry of definite failures (`inspect_retry`), never of
+     uncertain ones. Upstream notifications keep their routing.
 
    Everything is off by default, and every route is admin-only. The panel's
    verdicts are ported to `src/verdict.rs` and held equal by
