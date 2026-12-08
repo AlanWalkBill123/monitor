@@ -1,5 +1,5 @@
 # The Windows agent this hub bundles: <version> <AlanWalkBill123/agent release tag> <sha256>.
 # Published by the agent's custom-release with build provenance (commit
-# e74f3c80429f4ac962fda0650afac72f13ca92fd); the same executable the owner
-# accepted on a real Windows VPS. See custom/RELEASE.md before changing.
-1.3.0.1 custom-v1.3.0.1 d39a6b371af565923c7fef5962c1936449f2151a2690df28472d072c4e6c13a8
+# 0f4a813b7b06c47b59047ac712b08caaa6b3c4a4, run 48084587671). See
+# custom/RELEASE.md before changing.
+1.3.0.2 custom-v1.3.0.2 49551acfa34be8fa5bd8fdec45fe270853e542442d9941c6ec4a4cd9b923bb2d

@@ -59,6 +59,52 @@ jobs:
             echo "::error::an executable without provenance passed verification"; exit 1
           fi
           echo "provenance verified; a tampered copy is refused"
+      # Phase 11: the custom Linux release custom-linux-agent.pin names, as the
+      # relay will serve it. Both published manifests hash to the pin; every
+      # file they name is published with that size and hash; each signature
+      # verifies with the key the build commit lists; every file carries
+      # custom-linux-build's provenance for that commit. Nodes check all of
+      # this themselves; this keeps the hub from pinning anything else.
+      - name: Custom Linux agent pin
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          line=$(grep -v '^#' custom-linux-agent.pin | grep . | head -1 || true)
+          [ -n "$line" ] || { echo "no custom Linux release pinned"; exit 0; }
+          read -r V TAG MX MA <<< "$line"
+          [ "$TAG" = "custom-linux-v$V" ] || { echo "::error::pin tag $TAG does not match version $V"; exit 1; }
+          A=AlanWalkBill123/agent
+          D="$RUNNER_TEMP/custom-linux"; mkdir -p "$D"
+          gh release download "$TAG" --repo "$A" -D "$D"
+          for arch in x86_64 aarch64; do
+            if [ "$arch" = x86_64 ]; then want=$MX; else want=$MA; fi
+            m="$D/monitor-agent-custom-$arch.manifest"
+            [ "$(sha256sum "$m" | cut -d' ' -f1)" = "$want" ] || { echo "::error::$TAG's $arch manifest is not the pinned one"; exit 1; }
+            [ "$(sed -n 's/^version //p' "$m")" = "$V" ] && [ "$(sed -n 's/^edition //p' "$m")" = custom-linux ] &&
+              [ "$(sed -n 's/^arch //p' "$m")" = "$arch" ] || { echo "::error::$m: wrong version, edition or arch"; exit 1; }
+            sed -n 's/^file //p' "$m" | while read -r f size sha; do
+              [ "$(wc -c < "$D/$f" | tr -d ' ')" = "$size" ] && [ "$(sha256sum "$D/$f" | cut -d' ' -f1)" = "$sha" ] ||
+                { echo "::error::$f does not match $m"; exit 1; }
+            done
+            C=$(sed -n 's/^commit //p' "$m"); ID=$(sed -n 's/^key //p' "$m")
+            gh api -H 'Accept: application/vnd.github.raw' "repos/$A/contents/custom/keys/$ID.pem?ref=$C" > "$D/key.pem"
+            openssl pkeyutl -verify -pubin -inkey "$D/key.pem" -rawin -in "$m" -sigfile "$m.sig"
+            for f in "$m" $(sed -n 's/^file \([^ ]*\) .*/\1/p' "$m"); do
+              gh attestation verify "$D/${f##*/}" --repo "$A" \
+                --signer-workflow "$A/.github/workflows/custom-linux-build.yml" \
+                --source-ref refs/heads/custom --source-digest "$C" >/dev/null
+            done
+            echo "$TAG $arch: manifest pinned, files match, signed by $ID, provenance of commit $C"
+          done
+          cp "$D/monitor-agent-custom-x86_64.manifest" "$RUNNER_TEMP/tampered.manifest"
+          printf '\n' >> "$RUNNER_TEMP/tampered.manifest"
+          if gh attestation verify "$RUNNER_TEMP/tampered.manifest" --repo "$A" \
+               --signer-workflow "$A/.github/workflows/custom-linux-build.yml" >/dev/null 2>&1; then
+            echo "::error::a manifest without provenance passed verification"; exit 1
+          fi
+          echo "a tampered manifest is refused"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

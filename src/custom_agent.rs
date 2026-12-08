@@ -3,8 +3,8 @@
 //!
 //! The relay is a convenience, never the trust anchor. A node verifies each
 //! manifest's Ed25519 signature with keys it obtained independently (compiled
-//! into the installed edition, or for a first install, from the agent
-//! repository), so a hub can withhold a release but cannot make a node accept
+//! into the installed edition, or for a first install, a key checked against
+//! the owner's own fingerprint record), so a hub can withhold a release but cannot make a node accept
 //! one. The hub still refuses to pass on anything but the release pinned in
 //! `custom-linux-agent.pin`: each manifest by its SHA-256, each file by the
 //! size and hash its manifest names, each binary by its ELF machine. The
@@ -212,7 +212,17 @@ mod tests {
 
     #[test]
     fn the_pin_file_is_strict_and_empty_means_none() {
-        assert_eq!(pin(), None, "nothing is pinned before the first signed release");
+        // The pinned release: custom-linux-v1.3.0.1, by the SHA-256 of each
+        // published manifest.
+        let p = pin().expect("custom-linux-agent.pin names a release");
+        assert_eq!(p.tag, format!("custom-linux-v{}", p.version));
+        assert_eq!(
+            p.manifests,
+            [
+                "4b0f9f11bd0f4f5913da5dccdcbb00d47d073b40febcc800b95ca19dd3db359f".to_owned(),
+                "ec0bc9e43a6130e14972c8992edb64d813a8bf6477d333b9dea54c4379151803".to_owned()
+            ]
+        );
         let x = "a".repeat(64);
         let ok = format!("# c\n1.3.0.1 custom-linux-v1.3.0.1 {x} {x}\n");
         assert!(parse_pin(&ok).is_some());

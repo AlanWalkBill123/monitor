@@ -174,6 +174,11 @@ the workflow's.
   manifest sha256> <aarch64 manifest sha256>`, the hashes of the published
   `.manifest` files) on a branch, run custom-ci, merge, release the hub.
   Without a pin the route answers 404; nodes can always fetch from GitHub.
+  `custom-build` checks the pinned release: both manifests' hashes, every
+  file, each signature with the key at the build commit, and provenance.
+  A signed release may be published again only as the identical files and
+  signatures; never rebuild or re-sign under the same version (agent
+  `custom/KEY-CEREMONY.md` §6.4).
 - **Windows agent 1.3.0.2** (exposure collection) is released with the
   agent's `custom-release` as before, then pinned in `windows-agent.pin`.
 

@@ -1,4 +1,4 @@
-Eighth enhanced Monitor Hub release, still based on upstream **monitor-probe/monitor v1.6.0**. It adds exposure monitoring (暴露面监控) and structured service details. **Draft for review: not released.** The Windows agent pin and the custom Linux pin are filled in once those agent releases exist.
+Eighth enhanced Monitor Hub release, still based on upstream **monitor-probe/monitor v1.6.0**. It adds exposure monitoring (暴露面监控) and structured service details.
 
 ## Upstream functionality (unchanged)
 
@@ -19,6 +19,12 @@ Eighth enhanced Monitor Hub release, still based on upstream **monitor-probe/mon
 - **Service details (资产管理 → 服务清单).** Per service, optionally: software, installation method, version and its source (installed package, verified running, declared, unknown), last check, image and digest, access method, an official or advisory link, importance. `latest` is not a version; a digest is not a version; versions not checked for 90 days are marked 待复核.
 - **Custom Linux agent relay** at `/agent/custom/<file>`, for the release pinned in `custom-linux-agent.pin` only. Nodes verify every release themselves with the owner's key; see the agent's `custom/LINUX.md`.
 - The update page leaves custom Linux edition nodes out of the official agent's upgrade command.
+
+## Agents in this release
+
+- **Bundled Windows agent:** [`custom-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.0.2) (1.3.0.2), SHA-256 `49551acfa34be8fa5bd8fdec45fe270853e542442d9941c6ec4a4cd9b923bb2d`, built with provenance from agent commit `0f4a813`. Existing Windows nodes upgrade from the panel's Windows page; exposure collection stays off until an Administrator runs `install --exposure on`.
+- **Relayed custom Linux edition:** [`custom-linux-v1.3.0.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.0.1), signed offline with the owner's key `c826f2eb00a37af9`. Pinned by its manifests' SHA-256 (x86_64 `4b0f9f11…59f`, aarch64 `ec0bc9e4…803`). The hub relays nothing else at `/agent/custom/<file>`, and nodes verify the signature themselves; a first switch also needs the key fingerprint from the owner's own record.
+- Nodes on the official Linux agent are unaffected and need nothing.
 
 ## Upgrade and rollback
 
