@@ -23,7 +23,7 @@ use tracing::{info, warn};
 use crate::analysis::{Tally, Window as AWindow};
 use crate::api::{answer, fail, Admin};
 use crate::db::Node;
-use crate::notify::{deliver_now, Delivery, Note};
+use crate::notify::{deliver_to, Delivery, Note};
 use crate::verdict::{self, Billing, Core, Rates, Utilization};
 use crate::zone::Zone;
 use crate::{App, Shared};
@@ -33,11 +33,29 @@ pub const STATE_KEY: &str = "inspect_state";
 pub const ALERTS_KEY: &str = "inspect_alerts";
 pub const REPORT_PREFIX: &str = "inspect:report:";
 pub const LOG_PREFIX: &str = "inspect:alert:";
-/// A report message is cut here, in bytes: WeCom's text limit is 2048 and
+/// Deliveries that failed for certain, each retried once (`RETRY_AFTER`).
+pub const RETRY_KEY: &str = "inspect_retry";
+/// A webhook message is cut here, in bytes: WeCom's text limit is 2048 and
 /// Discord's 2000 characters. The panel keeps the whole report.
 const MESSAGE_BYTES: usize = 1_900;
-/// Items named per section before the rest are counted.
+/// A Telegram message is cut here, in UTF-16 code units, which is what the
+/// Bot API's 4096 limit counts; the rest is left for the title and the
+/// administrator's text template.
+const TELEGRAM_UNITS: usize = 3_800;
+/// The one automatic retry of a delivery that failed for certain.
+const RETRY_AFTER: i64 = 900;
+/// Pending retries kept at most; beyond it the oldest is dropped.
+const MAX_RETRIES: usize = 50;
+/// Scheduled builds of one report on one day, 15 minutes apart.
+const BUILD_TRIES: u32 = 3;
+/// The channels the inspection can select, as `notify::channel_ids` names them.
+pub const CHANNELS: [&str; 2] = ["telegram", "webhook"];
+/// Alerts named per message before the rest are counted (three times as
+/// many for Telegram).
 const LISTED: usize = 8;
+/// Items a report section keeps before the rest are counted. The webhook's
+/// text shortens them further; Telegram's longer limit usually takes them all.
+const KEPT: usize = 20;
 const MAX_LOG: usize = 5_000;
 /// Alerts are evaluated every quarter hour, over the hour before.
 const EVAL_EVERY: i64 = 900;
@@ -103,6 +121,46 @@ pub struct Config {
     pub retention: Retention,
     /// Add a link to the panel's 巡检报告 when `--site` is set.
     pub links: bool,
+    /// Which configured channels each kind of message goes to.
+    #[serde(default)]
+    pub channels: Routes,
+    /// Retry a delivery that failed for certain once, 15 minutes later.
+    #[serde(default = "yes")]
+    pub retry: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Channel ids (`CHANNELS`) per kind of message. A channel selected but not
+/// configured is skipped; an empty list sends that kind nowhere.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Routes {
+    pub daily: Vec<String>,
+    pub weekly: Vec<String>,
+    pub alerts: Vec<String>,
+    pub recovery: Vec<String>,
+}
+
+impl Default for Routes {
+    /// Every channel, as the existing notifications use.
+    fn default() -> Self {
+        let all: Vec<String> = CHANNELS.map(String::from).to_vec();
+        Routes { daily: all.clone(), weekly: all.clone(), alerts: all.clone(), recovery: all }
+    }
+}
+
+impl Routes {
+    pub fn of(&self, kind: &str) -> &[String] {
+        match kind {
+            "daily" => &self.daily,
+            "weekly" => &self.weekly,
+            "recovery" => &self.recovery,
+            _ => &self.alerts,
+        }
+    }
 }
 
 pub const DAILY_SECTIONS: [&str; 5] = ["status", "resource", "network", "obligations", "finance"];
@@ -139,6 +197,8 @@ impl Default for Config {
             },
             retention: Retention { daily_days: 30, weekly_weeks: 12, alert_days: 90 },
             links: true,
+            channels: Routes::default(),
+            retry: true,
         }
     }
 }
@@ -159,6 +219,14 @@ impl Config {
         self.weekly.sections.retain(|s| WEEKLY_SECTIONS.contains(&s.as_str()));
         self.daily.sections.dedup();
         self.weekly.sections.dedup();
+        let r = &mut self.channels;
+        for list in [&mut r.daily, &mut r.weekly, &mut r.alerts, &mut r.recovery] {
+            if list.iter().any(|c| !CHANNELS.contains(&c.as_str())) {
+                return Err("通知渠道只能选 telegram 或 webhook".into());
+            }
+            list.sort();
+            list.dedup();
+        }
         let a = &self.alerts;
         if !(1..=24).contains(&a.confirm) || !(1..=24).contains(&a.recover) {
             return Err("确认和恢复次数要在 1–24 之间".into());
@@ -191,6 +259,19 @@ pub struct Sched {
     pub weekly_last: Option<String>,
     /// Start of the last quarter hour evaluated.
     pub eval_last: i64,
+    /// Today's scheduled build attempts per kind, so a failed build is tried
+    /// again (at most `BUILD_TRIES`) and a crash mid-build is not a loop.
+    pub tries: BTreeMap<String, Try>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Try {
+    /// The local date the attempts belong to.
+    pub date: String,
+    pub n: u32,
+    /// Not before this (Unix seconds).
+    pub next: i64,
 }
 
 fn sched(app: &App) -> Sched {
@@ -228,33 +309,103 @@ pub struct Report {
     pub zone: String,
     pub sections: Vec<Section>,
     pub title: String,
+    /// The webhook's text (the shortest), as before.
     pub message: String,
-    /// not_sent | sent | partial | failed | no_channel | quiet
+    /// The text per channel id, each within that channel's limit.
+    #[serde(default)]
+    pub messages: BTreeMap<String, String>,
+    /// not_sent | sent | partial | failed | uncertain | retrying | no_channel
+    /// | quiet | build_failed
     pub status: String,
     pub delivery: Vec<DeliveryRecord>,
+    /// Earlier sends of this snapshot, kept when it is sent again by hand.
+    #[serde(default)]
+    pub previous: Vec<Previous>,
+    /// Why the build failed, for `build_failed`.
+    #[serde(default)]
+    pub error: String,
     pub took_ms: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Previous {
+    pub at: i64,
+    pub status: String,
+    pub delivery: Vec<DeliveryRecord>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)]
 pub struct DeliveryRecord {
+    /// `telegram` | `webhook`
+    pub id: String,
     pub channel: String,
     pub ok: bool,
+    /// Failed for certain (refused, unreachable); false with `ok` false is
+    /// uncertain (timed out: it may have arrived), which is not retried.
+    pub definite: bool,
     pub attempts: u32,
+    pub error: String,
+    pub at: i64,
+    /// The automatic retry, when one is scheduled.
+    pub retry_at: Option<i64>,
+    pub retry: Option<RetryOutcome>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct RetryOutcome {
+    pub at: i64,
+    pub ok: bool,
+    pub definite: bool,
     pub error: String,
 }
 
 impl From<Delivery> for DeliveryRecord {
     fn from(d: Delivery) -> Self {
-        DeliveryRecord { channel: d.channel.into(), ok: d.ok, attempts: d.attempts, error: d.error }
+        DeliveryRecord {
+            id: d.id.into(),
+            channel: d.channel.into(),
+            ok: d.ok,
+            definite: d.definite,
+            attempts: d.attempts,
+            error: d.error,
+            at: Utc::now().timestamp(),
+            retry_at: None,
+            retry: None,
+        }
+    }
+}
+
+impl DeliveryRecord {
+    /// The latest outcome: the retry's when there was one.
+    fn ok(&self) -> bool {
+        self.retry.as_ref().map_or(self.ok, |r| r.ok)
+    }
+
+    fn uncertain(&self) -> bool {
+        !self.ok() && !self.retry.as_ref().map_or(self.definite, |r| r.definite)
+    }
+
+    fn waiting(&self) -> bool {
+        self.retry_at.is_some() && self.retry.is_none()
     }
 }
 
 fn status_of(d: &[DeliveryRecord]) -> &'static str {
-    match (d.is_empty(), d.iter().filter(|x| x.ok).count()) {
-        (true, _) => "no_channel",
-        (false, 0) => "failed",
-        (false, n) if n == d.len() => "sent",
-        _ => "partial",
+    let ok = d.iter().filter(|x| x.ok()).count();
+    if d.is_empty() {
+        "no_channel"
+    } else if ok == d.len() {
+        "sent"
+    } else if ok > 0 {
+        "partial"
+    } else if d.iter().any(DeliveryRecord::waiting) {
+        "retrying"
+    } else if d.iter().any(DeliveryRecord::uncertain) {
+        "uncertain"
+    } else {
+        "failed"
     }
 }
 
@@ -340,9 +491,9 @@ fn money(v: f64, c: &str) -> String {
 
 fn list(lines: &mut Vec<String>, items: Vec<String>, what: &str) {
     let n = items.len();
-    lines.extend(items.into_iter().take(LISTED));
-    if n > LISTED {
-        lines.push(format!("……另外 {} {what}", n - LISTED));
+    lines.extend(items.into_iter().take(KEPT));
+    if n > KEPT {
+        lines.push(format!("……另外 {} {what}", n - KEPT));
     }
 }
 
@@ -379,6 +530,11 @@ fn build_with(
     let days = (to - from + 3_599) / 86_400;
     let aw = AWindow { days: days.max(1), hourly: weekly, since: from, now: to, kept_days: 0 };
     let mut out = Vec::new();
+    // History older than the retention window is gone: said rather than
+    // presented as a complete period.
+    let kept = app.db.retention_days();
+    let beyond = (now.timestamp() - from > kept * 86_400)
+        .then(|| format!("• 数据只保留 {kept} 天，本期开头已被清理，统计不完整"));
 
     // Resource statistics per node, once, for both the resource section and the actions.
     let mut res: Vec<(&Node, crate::analysis::Stats, verdict::Resource, verdict::Economics)> = Vec::new();
@@ -426,6 +582,16 @@ fn build_with(
             }
             "resource" => {
                 sec.title = "资源".into();
+                sec.lines.extend(beyond.clone());
+                let partial: Vec<f64> =
+                    res.iter().filter(|(_, s, ..)| s.coverage < 0.9).map(|(_, s, ..)| s.coverage).collect();
+                if weekly && !partial.is_empty() {
+                    sec.lines.push(format!(
+                        "• {} 台节点本周数据不足 90%（最低 {:.0}%），结果只代表有数据的时段",
+                        partial.len(),
+                        partial.iter().copied().fold(1.0, f64::min) * 100.0
+                    ));
+                }
                 let tight: Vec<String> = res
                     .iter()
                     .filter(|(_, _, v, _)| !v.pressure.is_empty())
@@ -472,6 +638,9 @@ fn build_with(
             "network" => {
                 sec.title = "网络".into();
                 net_section(app, &f, &mut sec, from, to, weekly)?;
+                if let Some(b) = &beyond {
+                    sec.lines.insert(0, b.clone());
+                }
             }
             "obligations" => {
                 sec.title = "待办".into();
@@ -498,9 +667,12 @@ fn build_with(
     };
     let issues: usize = out.iter().map(|s| s.issues).sum();
     let obligations: usize = out.iter().map(|s| s.obligations).sum();
-    let link = (config(app).links && !app.site.is_empty())
-        .then(|| format!("{}/admin/inspect", app.site.trim_end_matches('/')));
-    let message = render(&out, issues, obligations, link.as_deref());
+    let link = link(app);
+    let messages: BTreeMap<String, String> = CHANNELS
+        .iter()
+        .map(|c| (c.to_string(), render(&out, issues, obligations, link.as_deref(), budget(c))))
+        .collect();
+    let message = messages["webhook"].clone();
     Ok(Report {
         id: String::new(),
         kind: kind.into(),
@@ -512,16 +684,59 @@ fn build_with(
         sections: out,
         title,
         message,
+        messages,
         status: "not_sent".into(),
         delivery: Vec::new(),
+        previous: Vec::new(),
+        error: String::new(),
         took_ms: started.elapsed().as_millis() as u64,
     })
 }
 
+/// A channel's length limit.
+#[derive(Clone, Copy, Debug)]
+enum Budget {
+    Bytes(usize),
+    Utf16(usize),
+}
+
+impl Budget {
+    fn size(self, text: &str) -> usize {
+        match self {
+            Budget::Bytes(_) => text.len(),
+            Budget::Utf16(_) => text.encode_utf16().count(),
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Budget::Bytes(n) | Budget::Utf16(n) => n,
+        }
+    }
+}
+
+/// Telegram counts UTF-16 units up to 4096; every other channel is held to
+/// the webhook's bytes (WeCom 2048, Discord 2000 characters).
+fn budget(channel: &str) -> Budget {
+    if channel == "telegram" {
+        Budget::Utf16(TELEGRAM_UNITS)
+    } else {
+        Budget::Bytes(MESSAGE_BYTES)
+    }
+}
+
+fn link(app: &App) -> Option<String> {
+    (config(app).links && !app.site.is_empty())
+        .then(|| format!("{}/admin/inspect", app.site.trim_end_matches('/')))
+}
+
 /// The notification text: every section present, each shortened evenly
 /// until the whole fits, so a long list cannot push the money section out.
-/// The panel keeps every line.
-fn render(out: &[Section], issues: usize, obligations: usize, link: Option<&str>) -> String {
+/// Plain text for every channel: the hub's Telegram messages carry no parse
+/// mode, and the WeCom bot shows no Markdown, so names are sent as they are
+/// and nothing needs escaping beyond the webhook body's JSON. The panel
+/// keeps every line.
+fn render(out: &[Section], issues: usize, obligations: usize, link: Option<&str>, b: Budget) -> String {
     let compose = |most: usize| {
         let mut text = format!("需要关注 {issues} 项，待办 {obligations} 项\n");
         for s in out {
@@ -536,23 +751,33 @@ fn render(out: &[Section], issues: usize, obligations: usize, link: Option<&str>
         }
         text
     };
-    let tail = link.map_or(0, |l| l.len() + 20);
-    for most in (2..=LISTED + 3).rev() {
+    let longest = out.iter().map(|s| s.lines.len()).max().unwrap_or(0).max(2);
+    for most in (2..=longest).rev() {
         let text = compose(most);
-        if text.trim_end().len() + tail <= MESSAGE_BYTES {
-            return clip(&text, link);
+        if b.size(text.trim_end()) < room(link, b) {
+            return clip(&text, link, b);
         }
     }
-    clip(&compose(2), link)
+    clip(&compose(2), link, b)
 }
 
-/// The message within `MESSAGE_BYTES`, cut at a line, with the link last.
-fn clip(text: &str, link: Option<&str>) -> String {
-    let tail = link.map(|l| format!("\n完整报告：{l}")).unwrap_or_default();
-    let room = MESSAGE_BYTES.saturating_sub(tail.len() + 40);
+fn tail(link: Option<&str>) -> String {
+    link.map(|l| format!("\n完整报告：{l}")).unwrap_or_default()
+}
+
+/// What the text before the link may take: the limit less the link and
+/// room for the cut notice.
+fn room(link: Option<&str>, b: Budget) -> usize {
+    b.limit().saturating_sub(b.size(&tail(link)) + 40)
+}
+
+/// The message within the budget, cut at a line, with the link last.
+fn clip(text: &str, link: Option<&str>, b: Budget) -> String {
+    let tail = tail(link);
+    let room = room(link, b);
     let mut out = String::new();
     for line in text.trim_end().lines() {
-        if out.len() + line.len() + 1 > room {
+        if b.size(&out) + b.size(line) + 1 > room {
             out.push_str("……内容过长，其余见面板「巡检报告」");
             break;
         }
@@ -575,10 +800,15 @@ fn net_section(
         sec.lines.push("没有分配节点的探测目标".into());
         return Ok(());
     }
+    // A day reads single results. A week reads hours: the report runs after
+    // the week ends, when its first hours are already past the 7 days single
+    // results are kept, and a week of hours is complete. Its P50 is the
+    // hourly-median approximation and it has no connection P95 or spikes, as
+    // 网络分析 shows 30 days. One resolution for the whole week and for the
+    // week before.
     let w = crate::network::Window {
         days: if weekly { 7 } else { 1 },
-        // Single probe results for both, as 网络分析 reads 24 hours and 7 days.
-        hourly: false,
+        hourly: weekly,
         since: from,
         now: to,
         kept_days: 0,
@@ -587,6 +817,9 @@ fn net_section(
     let names: BTreeMap<i64, &str> = f.nodes.iter().map(|n| (n.id, n.name.as_str())).collect();
     let mut problems = Vec::new();
     let (mut stable, mut limited, mut short, mut better, mut worse) = (0, 0, 0, Vec::new(), Vec::new());
+    // Pairs whose recorded rounds fall short of the window: said, so a part
+    // is not read as the whole period.
+    let mut partial: Vec<f64> = Vec::new();
     for t in &tasks {
         let series = log.get(&t.id).copied();
         let mut flagged: Vec<(String, Vec<&str>, crate::network::NodeResult)> = Vec::new();
@@ -595,6 +828,9 @@ fn net_section(
                 crate::network::analyse(app, *node, t.id, t.interval, series, &w, &f.zone, &f.nc, false)?;
             let flags = verdict::network(&r, &f.nc, t.interval);
             let name = names.get(node).copied().unwrap_or("?").to_owned();
+            if let Some(c) = r.all.coverage.filter(|c| *c < 0.9) {
+                partial.push(c);
+            }
             if flags.contains(&"stable") {
                 stable += 1;
             }
@@ -699,10 +935,25 @@ fn net_section(
         0,
         format!(
             "{}：稳定 {stable}，证据有限 {limited}，数据不足 {short}，有问题 {}",
-            "单次探测结果",
+            if weekly {
+                "小时汇总（P50≈，无单次连接 P95 和尖峰）"
+            } else {
+                "单次探测结果"
+            },
             problems.len()
         ),
     );
+    if !partial.is_empty() {
+        let least = partial.iter().copied().fold(1.0, f64::min);
+        sec.lines.insert(
+            1,
+            format!(
+                "• {} 组节点×目标的探测记录不足本期的 90%（最低 {:.0}%），结果只代表有记录的时段",
+                partial.len(),
+                least * 100.0
+            ),
+        );
+    }
     list(&mut sec.lines, problems, "项");
     if weekly {
         if !better.is_empty() {
@@ -943,7 +1194,9 @@ fn actions(
 // ---- storing and sending ----
 
 fn store_report(app: &App, r: &mut Report) {
-    r.id = format!("{:012}-{}", r.generated_at, r.kind);
+    if r.id.is_empty() {
+        r.id = format!("{:012}-{}", r.generated_at, r.kind);
+    }
     if let Err(e) = app
         .db
         .set(&format!("{REPORT_PREFIX}{}", r.id), &serde_json::to_string(r).expect("a report serializes"))
@@ -953,17 +1206,168 @@ fn store_report(app: &App, r: &mut Report) {
     prune(app);
 }
 
-async fn send_report(app: &App, r: &mut Report) {
+/// Sends a report to the channels selected for its kind, each its own text
+/// within its own limit. With `retry`, a channel that failed for certain is
+/// queued for its one automatic retry; a test send and a manual resend are
+/// not retried.
+async fn send_report(app: &App, r: &mut Report, retry: bool) {
+    if r.id.is_empty() {
+        r.id = format!("{:012}-{}", r.generated_at, r.kind);
+    }
+    let c = config(app);
     let event = if r.kind == "weekly" { "report_weekly" } else { "report_daily" };
-    let note = Note {
-        event,
-        node: String::new(),
-        title: r.title.clone(),
-        message: r.message.clone(),
-        ..Default::default()
-    };
-    r.delivery = deliver_now(app, note).await.into_iter().map(Into::into).collect();
+    let link = link(app);
+    let issues: usize = r.sections.iter().map(|s| s.issues).sum();
+    let obligations: usize = r.sections.iter().map(|s| s.obligations).sum();
+    let mut notes = Vec::new();
+    for id in c.channels.of(&r.kind) {
+        let text = render(&r.sections, issues, obligations, link.as_deref(), budget(id));
+        r.messages.insert(id.clone(), text.clone());
+        notes.push((id.clone(), Note { event, title: r.title.clone(), message: text, ..Default::default() }));
+    }
+    r.delivery = deliver_to(app, &notes).await.into_iter().map(Into::into).collect();
+    if retry && c.retry {
+        let due = Utc::now().timestamp() + RETRY_AFTER;
+        let mut queue = Vec::new();
+        for d in r.delivery.iter_mut().filter(|d| !d.ok && d.definite) {
+            d.retry_at = Some(due);
+            let note = &notes.iter().find(|(id, _)| *id == d.id).expect("sent").1;
+            queue.push(Retry {
+                due,
+                channel: d.id.clone(),
+                routes: vec![r.kind.clone()],
+                report: Some(r.id.clone()),
+                events: Vec::new(),
+                event: event.into(),
+                title: note.title.clone(),
+                message: note.message.clone(),
+            });
+        }
+        enqueue(app, queue);
+    }
     r.status = status_of(&r.delivery).into();
+}
+
+// ---- the one automatic retry ----
+
+/// A delivery that failed for certain, to be tried once more. It carries the
+/// text that failed, so the retry sends exactly that, and where to record
+/// the outcome.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Retry {
+    pub due: i64,
+    pub channel: String,
+    /// The kinds (`Routes::of`) the message was sent as: the retry goes out
+    /// only while the channel is still selected for one of them.
+    pub routes: Vec<String>,
+    /// The report whose delivery record gets the outcome.
+    pub report: Option<String>,
+    /// Or the alert log rows that do.
+    pub events: Vec<String>,
+    pub event: String,
+    pub title: String,
+    pub message: String,
+}
+
+fn retries(app: &App) -> Vec<Retry> {
+    app.db.get(RETRY_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+fn save_retries(app: &App, list: &[Retry]) {
+    if let Err(e) = app.db.set(RETRY_KEY, &serde_json::to_string(list).expect("retries serialize")) {
+        warn!("recording inspection retries failed: {e:#}");
+    }
+}
+
+fn enqueue(app: &App, more: Vec<Retry>) {
+    if more.is_empty() {
+        return;
+    }
+    let mut list = retries(app);
+    list.extend(more);
+    if list.len() > MAX_RETRIES {
+        let over = list.len() - MAX_RETRIES;
+        warn!("inspection retry queue is full; dropped the {over} oldest");
+        list.drain(..over);
+    }
+    save_retries(app, &list);
+}
+
+/// Records a retry's outcome on the delivery record it retried.
+fn settle(records: &mut [DeliveryRecord], channel: &str, outcome: &RetryOutcome) {
+    if let Some(d) = records.iter_mut().find(|d| d.id == channel && d.waiting()) {
+        d.retry = Some(outcome.clone());
+    }
+}
+
+/// Sends the retries that are due, each once. Each is taken off the queue
+/// before it is sent, so a crash mid-send loses it rather than sending it a
+/// third time.
+async fn run_retries(app: &App, now: i64) {
+    let mut list = retries(app);
+    if !list.iter().any(|r| r.due <= now) {
+        return;
+    }
+    let due: Vec<Retry> = list.iter().filter(|r| r.due <= now).cloned().collect();
+    list.retain(|r| r.due > now);
+    save_retries(app, &list);
+    let c = config(app);
+    let configured = crate::notify::channel_ids(app);
+    for r in due {
+        let selected = c.retry && r.routes.iter().any(|k| c.channels.of(k).contains(&r.channel));
+        let outcome = if !selected {
+            RetryOutcome {
+                at: now,
+                ok: false,
+                definite: true,
+                error: "未重试：该渠道已不再选用，或已关闭自动重试".into(),
+            }
+        } else if !configured.contains(&r.channel.as_str()) {
+            RetryOutcome {
+                at: now, ok: false, definite: true, error: "未重试：该渠道已删除".into()
+            }
+        } else {
+            let event = match r.event.as_str() {
+                "report_daily" => "report_daily",
+                "report_weekly" => "report_weekly",
+                _ => "anomaly",
+            };
+            let note =
+                Note { event, title: r.title.clone(), message: r.message.clone(), ..Default::default() };
+            match deliver_to(app, &[(r.channel.clone(), note)]).await.pop() {
+                Some(d) => RetryOutcome { at: now, ok: d.ok, definite: d.definite, error: d.error },
+                None => {
+                    RetryOutcome {
+                        at: now, ok: false, definite: true, error: "未重试：该渠道已删除".into()
+                    }
+                }
+            }
+        };
+        info!(
+            "inspection retry via {}: {}",
+            r.channel,
+            if outcome.ok { "delivered" } else { &outcome.error }
+        );
+        if let Some(id) = &r.report {
+            let key = format!("{REPORT_PREFIX}{id}");
+            if let Some(mut rep) = app.db.get(&key).and_then(|v| serde_json::from_str::<Report>(&v).ok()) {
+                settle(&mut rep.delivery, &r.channel, &outcome);
+                rep.status = status_of(&rep.delivery).into();
+                if let Err(e) = app.db.set(&key, &serde_json::to_string(&rep).expect("a report serializes")) {
+                    warn!("recording a retry failed: {e:#}");
+                }
+            }
+        }
+        for key in &r.events {
+            if let Some(mut e) = app.db.get(key).and_then(|v| serde_json::from_str::<Event>(&v).ok()) {
+                settle(&mut e.deliveries, &r.channel, &outcome);
+                e.delivery = status_of(&e.deliveries).into();
+                if let Err(err) = app.db.set(key, &serde_json::to_string(&e).expect("an event serializes")) {
+                    warn!("recording a retry failed: {err:#}");
+                }
+            }
+        }
+    }
 }
 
 /// Drops reports and alert records past their retention.
@@ -1014,6 +1418,9 @@ pub struct AlertState {
     pub value: String,
     pub node: i64,
     pub label: String,
+    /// Evaluations with data since `since`, and how many of them breached.
+    pub checks: u32,
+    pub hits: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -1037,7 +1444,8 @@ pub enum Reading {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)]
 pub struct Event {
     pub at: i64,
     /// active | recovered | reminder | closed
@@ -1045,9 +1453,16 @@ pub struct Event {
     pub id: String,
     pub label: String,
     pub value: String,
-    /// The notification it went out in: sent | partial | failed | no_channel |
-    /// suppressed (cooldown) | off (recovery notices switched off)
+    /// The notification it went out in: sent | partial | failed | uncertain |
+    /// retrying | no_channel | suppressed (cooldown) | off (recovery notices
+    /// switched off)
     pub delivery: String,
+    /// Per channel, with any retry.
+    pub deliveries: Vec<DeliveryRecord>,
+    /// First breaching evaluation, evaluations with data since, and breaches.
+    pub since: i64,
+    pub checks: u32,
+    pub hits: u32,
 }
 
 /// Advances every condition by one evaluation. Returns the events to log and
@@ -1073,6 +1488,8 @@ pub fn step(
                     value: v.clone(),
                     node: *node,
                     label: label.clone(),
+                    checks: 1,
+                    hits: 1,
                     ..Default::default()
                 };
                 if c.confirm <= 1 {
@@ -1085,6 +1502,8 @@ pub fn step(
                 // The id is stable; the label follows a renamed node or probe.
                 a.label = label.clone();
                 a.ok_streak = 0;
+                a.checks += 1;
+                a.hits += 1;
                 if a.state == "pending" {
                     a.streak += 1;
                     if a.streak >= c.confirm {
@@ -1099,6 +1518,7 @@ pub fn step(
                     state.open.remove(id);
                 } else {
                     a.ok_streak += 1;
+                    a.checks += 1;
                     if a.ok_streak >= c.recover {
                         state.open.remove(id);
                         state.resolved.insert(id.clone(), now);
@@ -1108,7 +1528,10 @@ pub fn step(
                             id: id.clone(),
                             label: a.label.clone(),
                             value: a.value.clone(),
-                            delivery: String::new(),
+                            since: a.since,
+                            checks: a.checks,
+                            hits: a.hits,
+                            ..Default::default()
                         });
                     } else {
                         state.open.insert(id.clone(), a);
@@ -1131,6 +1554,10 @@ pub fn step(
                 label: a.label,
                 value: "停止评估".into(),
                 delivery: "off".into(),
+                since: a.since,
+                checks: a.checks,
+                hits: a.hits,
+                ..Default::default()
             });
         }
     }
@@ -1149,6 +1576,10 @@ pub fn step(
                 label: a.label.clone(),
                 value: a.value.clone(),
                 delivery: if cooled { "suppressed".into() } else { String::new() },
+                since: a.since,
+                checks: a.checks,
+                hits: a.hits,
+                ..Default::default()
             });
         } else if c.remind_hours > 0 && now - a.notified >= i64::from(c.remind_hours) * 3_600 {
             a.notified = now;
@@ -1158,7 +1589,10 @@ pub fn step(
                 id: id.clone(),
                 label: a.label.clone(),
                 value: a.value.clone(),
-                delivery: String::new(),
+                since: a.since,
+                checks: a.checks,
+                hits: a.hits,
+                ..Default::default()
             });
         }
     }
@@ -1196,15 +1630,18 @@ fn readings(
             (true, None) => Reading::Normal,
         };
         if c.cpu {
-            let b = s
-                .cpu_p95
-                .filter(|p| *p >= rc.tight_cpu_p95)
-                .map(|p| format!("近 1 小时 CPU P95 {p:.0}%（分钟均值）"));
+            // The mean beside the P95 tells a sustained load from bursts: a
+            // P95 at the threshold needs only 3 of the hour's 60 minutes there.
+            let b = s.cpu_p95.filter(|p| *p >= rc.tight_cpu_p95).map(|p| {
+                format!("近 1 小时 CPU P95 {p:.0}%，均值 {:.0}%（分钟均值）", s.cpu_avg.unwrap_or(0.0))
+            });
             out.insert(format!("res:{}:cpu", n.id), (n.id, format!("{} CPU 持续偏高", n.name), read(b)));
         }
         if c.mem && !s.capacity_changed {
-            let b =
-                s.mem_p95.filter(|p| *p >= rc.tight_mem_p95).map(|p| format!("近 1 小时内存 P95 {p:.0}%"));
+            let b = s
+                .mem_p95
+                .filter(|p| *p >= rc.tight_mem_p95)
+                .map(|p| format!("近 1 小时内存 P95 {p:.0}%，均值 {:.0}%", s.mem_avg.unwrap_or(0.0)));
             out.insert(format!("res:{}:mem", n.id), (n.id, format!("{} 内存持续偏高", n.name), read(b)));
         }
         if c.disk && n.disk_total > 0 {
@@ -1304,11 +1741,23 @@ fn readings(
     Ok(out)
 }
 
-/// One message for every event of an evaluation, grouped.
-fn alert_note(events: &[&Event]) -> Option<Note> {
+/// One message for the events of an evaluation that go to one channel,
+/// grouped, within that channel's limit.
+///
+/// Evaluations look at the last hour every 15 minutes, so consecutive
+/// windows overlap by 45 minutes: N breaching evaluations in a row mean the
+/// condition kept recurring over about N/4 + 1 hours, not that it held every
+/// minute. The text says so, gives the span, and for CPU and memory the mean
+/// beside the P95.
+fn alert_note(events: &[&Event], c: &Alerts, zone: &Zone, b: Budget) -> Option<Note> {
     if events.is_empty() {
         return None;
     }
+    let clock = |t: i64, day: bool| {
+        let at = zone.local(DateTime::<Utc>::from_timestamp(t, 0).unwrap_or_default());
+        at.format(if day { "%m-%d %H:%M" } else { "%H:%M" }).to_string()
+    };
+    let listed = if matches!(b, Budget::Utf16(_)) { LISTED * 3 } else { LISTED };
     let group = |k: &str| events.iter().filter(|e| e.kind == k).collect::<Vec<_>>();
     let (active, reminders, recovered) = (group("active"), group("reminder"), group("recovered"));
     let mut lines = Vec::new();
@@ -1317,18 +1766,47 @@ fn alert_note(events: &[&Event]) -> Option<Note> {
             return;
         }
         lines.push(format!("【{title}（{}）】", list.len()));
-        for e in list.iter().take(LISTED) {
-            lines.push(format!("• {}：{}", e.label, e.value));
+        for e in list.iter().take(listed) {
+            let first = e.since - EVAL_WINDOW;
+            match e.kind.as_str() {
+                "active" => {
+                    lines.push(format!("• {}：{}", e.label, e.value));
+                    lines.push(format!(
+                        "  {} 起连续 {} 次检查超出，覆盖约 {:.1} 小时",
+                        clock(first, false),
+                        e.hits,
+                        (e.at - first) as f64 / 3_600.0
+                    ));
+                }
+                "reminder" => {
+                    lines.push(format!("• {}：{}", e.label, e.value));
+                    lines.push(format!(
+                        "  自 {} 起，有数据的 {} 次检查中 {} 次超出",
+                        clock(first, true),
+                        e.checks,
+                        e.hits
+                    ));
+                }
+                _ => lines.push(format!("• {}（此前 {}），连续 {} 次检查正常", e.label, e.value, c.recover)),
+            }
         }
-        if list.len() > LISTED {
-            lines.push(format!("……另外 {} 项", list.len() - LISTED));
+        if list.len() > listed {
+            lines.push(format!("……另外 {} 项", list.len() - listed));
         }
     };
     part("新出现", &active);
     part("仍未恢复", &reminders);
     part("已恢复", &recovered);
+    if !active.is_empty() || !reminders.is_empty() {
+        lines.push(String::new());
+        lines.push(
+            "说明：每 15 分钟检查一次最近 1 小时，相邻检查的时段互相重叠。连续超出表示这段时间里反复出现，不代表每分钟都处于高位；P95 高而均值低是间歇高峰，两者都高才是持续高负载。"
+                .into(),
+        );
+    }
     let title = match (active.len(), recovered.len(), reminders.len()) {
-        (a, 0, _) if a > 0 => format!("⚠️ {a} 项持续异常"),
+        (a, 0, 0) if a > 0 => format!("⚠️ {a} 项异常"),
+        (0, 0, m) if m > 0 => format!("⏰ {m} 项异常仍未恢复"),
         (0, r, 0) => format!("✅ {r} 项异常已恢复"),
         (a, r, m) => format!("⚠️ 异常 {a} 项新出现，{m} 项未恢复，{r} 项已恢复"),
     };
@@ -1336,7 +1814,7 @@ fn alert_note(events: &[&Event]) -> Option<Note> {
         event: "anomaly",
         node: String::new(),
         title,
-        message: clip(&lines.join("\n"), None),
+        message: clip(&lines.join("\n"), None, b),
         ..Default::default()
     })
 }
@@ -1346,34 +1824,72 @@ async fn evaluate(
     now: i64,
     online: &std::collections::HashSet<i64>,
 ) -> anyhow::Result<Vec<Event>> {
-    let c = config(app).alerts;
+    let cfg = config(app);
+    let c = cfg.alerts.clone();
     let read = readings(app, now, online)?;
     let mut state = alerts_state(app);
     let mut events = step(&mut state, &read, &c, now);
     // Persisted before anything is sent: a crash during delivery does not
     // notify twice, at the cost of possibly not at all (as upstream alerts).
     app.db.set(ALERTS_KEY, &serde_json::to_string(&state).expect("alerts serialize"))?;
-    let sendable: Vec<&Event> = events
-        .iter()
-        .filter(|e| e.delivery.is_empty() && (e.kind != "recovered" || c.recovery_notice))
-        .collect();
-    let status = match alert_note(&sendable) {
-        Some(note) => status_of(
-            &deliver_now(app, note).await.into_iter().map(Into::into).collect::<Vec<DeliveryRecord>>(),
-        )
-        .to_owned(),
-        None => String::new(),
-    };
-    for e in &mut events {
-        if e.delivery.is_empty() {
-            e.delivery =
-                if e.kind == "recovered" && !c.recovery_notice { "off".into() } else { status.clone() };
+    let keys: Vec<String> = (0..events.len()).map(|i| format!("{LOG_PREFIX}{now:012}-{i:04}")).collect();
+    // Alerts and reminders go to the alert channels, recoveries to the
+    // recovery channels; each channel gets one message with its share.
+    let route = |e: &Event| if e.kind == "recovered" { "recovery" } else { "alerts" };
+    let sendable = |e: &Event| e.delivery.is_empty() && (e.kind != "recovered" || c.recovery_notice);
+    let zone = app.db.hub_zone();
+    let mut notes = Vec::new();
+    let mut members: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for id in CHANNELS {
+        let idx: Vec<usize> = (0..events.len())
+            .filter(|i| sendable(&events[*i]) && cfg.channels.of(route(&events[*i])).iter().any(|x| x == id))
+            .collect();
+        let list: Vec<&Event> = idx.iter().map(|i| &events[*i]).collect();
+        if let Some(note) = alert_note(&list, &c, &zone, budget(id)) {
+            notes.push((id.to_string(), note));
+            members.insert(id.to_string(), idx);
         }
     }
-    for (i, e) in events.iter().enumerate() {
-        let key = format!("{LOG_PREFIX}{:012}-{i:04}", e.at);
-        app.db.set(&key, &serde_json::to_string(e).expect("an event serializes"))?;
+    let mut records: Vec<DeliveryRecord> = if notes.is_empty() {
+        Vec::new()
+    } else {
+        deliver_to(app, &notes).await.into_iter().map(Into::into).collect()
+    };
+    let mut queue = Vec::new();
+    for d in records.iter_mut().filter(|d| !d.ok && d.definite && cfg.retry) {
+        let due = now + RETRY_AFTER;
+        d.retry_at = Some(due);
+        let idx = &members[&d.id];
+        let note = &notes.iter().find(|(id, _)| *id == d.id).expect("sent").1;
+        let routes: std::collections::BTreeSet<String> =
+            idx.iter().map(|i| route(&events[*i]).to_owned()).collect();
+        queue.push(Retry {
+            due,
+            channel: d.id.clone(),
+            routes: routes.into_iter().collect(),
+            report: None,
+            events: idx.iter().map(|i| keys[*i].clone()).collect(),
+            event: "anomaly".into(),
+            title: note.title.clone(),
+            message: note.message.clone(),
+        });
     }
+    for (i, e) in events.iter_mut().enumerate() {
+        if !e.delivery.is_empty() {
+            continue;
+        }
+        if e.kind == "recovered" && !c.recovery_notice {
+            e.delivery = "off".into();
+            continue;
+        }
+        e.deliveries =
+            records.iter().filter(|d| members.get(&d.id).is_some_and(|m| m.contains(&i))).cloned().collect();
+        e.delivery = status_of(&e.deliveries).into();
+    }
+    for (key, e) in keys.iter().zip(&events) {
+        app.db.set(key, &serde_json::to_string(e).expect("an event serializes"))?;
+    }
+    enqueue(app, queue);
     if !events.is_empty() {
         info!("inspection: {} alert events", events.len());
     }
@@ -1411,60 +1927,11 @@ fn weekly_window(zone: &Zone, today: NaiveDate) -> (i64, i64) {
 
 async fn tick(app: &Shared) {
     let Ok(_job) = JOB.try_lock() else { return };
-    let c = config(app);
-    let mut s = sched(app);
     let now = Utc::now();
-    let zone = app.db.hub_zone();
-    let local = zone.local(now);
-    let today = local.date_naive();
-    // Missed-report policy: a report is due only on its own day. A hub down
-    // for the whole day skips it; nothing is sent in arrears.
-    for kind in ["daily", "weekly"] {
-        let due =
-            if kind == "daily" { due_daily(&c.daily, &s, local) } else { due_weekly(&c.weekly, &s, local) };
-        if !due {
-            continue;
-        }
-        // Marked first: a crash mid-report does not send it twice.
-        if kind == "daily" {
-            s.daily_last = Some(today.to_string())
-        } else {
-            s.weekly_last = Some(today.to_string())
-        }
-        save_sched(app, &s);
-        let (from, to) =
-            if kind == "daily" { daily_window(&zone, today) } else { weekly_window(&zone, today) };
-        let sections = if kind == "daily" { c.daily.sections.clone() } else { c.weekly.sections.clone() };
-        let _gate = crate::analysis::GATE.acquire().await;
-        let built = {
-            let app = app.clone();
-            let kind = kind.to_owned();
-            tokio::task::spawn_blocking(move || build(&app, &kind, from, to, &sections, now)).await
-        };
-        let mut r = match built {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => {
-                warn!("building the {kind} report failed: {e:#}");
-                continue;
-            }
-            Err(e) => {
-                warn!("building the {kind} report failed: {e}");
-                continue;
-            }
-        };
-        r.trigger = "schedule".into();
-        let quiet = kind == "daily"
-            && c.daily.only_issues
-            && r.sections.iter().all(|x| x.issues == 0 && x.obligations == 0);
-        if quiet {
-            r.status = "quiet".into();
-        } else {
-            send_report(app, &mut r).await;
-        }
-        store_report(app, &mut r);
-        info!("{kind} report {}: {}", r.id, r.status);
-    }
+    scheduled_reports(app, now, &crate::analysis::GATE).await;
+    let c = config(app);
     if c.alerts.enabled {
+        let mut s = sched(app);
         let slot = now.timestamp().div_euclid(EVAL_EVERY) * EVAL_EVERY;
         if slot > s.eval_last {
             s.eval_last = slot;
@@ -1474,6 +1941,126 @@ async fn tick(app: &Shared) {
                 warn!("evaluating alerts failed: {e:#}");
             }
             prune(app);
+        }
+    }
+    run_retries(app, now.timestamp()).await;
+}
+
+/// Builds and sends the reports that are due.
+///
+/// Missed-report policy: a report is due only on its own day. A hub down for
+/// the whole day skips it; nothing is sent in arrears.
+///
+/// Within the day: a busy analysis slot leaves the report due, and the next
+/// minute's check tries again, so contention delays it and never skips it.
+/// A build that fails is recorded as a failed build (`build_failed`, distinct
+/// from a failed delivery) and tried again 15 minutes later, `BUILD_TRIES`
+/// times in all. Each attempt is counted before it starts, so a build that
+/// crashes the hub is not repeated in a loop; once a build succeeds the day
+/// is marked done before anything is sent, so a crash while sending does not
+/// send it twice.
+async fn scheduled_reports(app: &Shared, now: DateTime<Utc>, slots: &tokio::sync::Semaphore) {
+    let c = config(app);
+    let mut s = sched(app);
+    let zone = app.db.hub_zone();
+    let local = zone.local(now);
+    let today = local.date_naive();
+    let date = today.to_string();
+    for kind in ["daily", "weekly"] {
+        let due =
+            if kind == "daily" { due_daily(&c.daily, &s, local) } else { due_weekly(&c.weekly, &s, local) };
+        if !due {
+            continue;
+        }
+        let done = |s: &mut Sched| {
+            if kind == "daily" {
+                s.daily_last = Some(date.clone())
+            } else {
+                s.weekly_last = Some(date.clone())
+            }
+            s.tries.remove(kind);
+        };
+        let mut t = s
+            .tries
+            .get(kind)
+            .filter(|t| t.date == date)
+            .cloned()
+            .unwrap_or_else(|| Try { date: date.clone(), ..Default::default() });
+        if t.n >= BUILD_TRIES {
+            // Every attempt used, the last one by a hub that did not survive it.
+            done(&mut s);
+            save_sched(app, &s);
+            continue;
+        }
+        if now.timestamp() < t.next {
+            continue;
+        }
+        let Ok(gate) = slots.try_acquire() else {
+            info!("{kind} report waits for a free analysis slot");
+            continue;
+        };
+        t.n += 1;
+        t.next = now.timestamp() + RETRY_AFTER;
+        s.tries.insert(kind.into(), t.clone());
+        save_sched(app, &s);
+        let (from, to) =
+            if kind == "daily" { daily_window(&zone, today) } else { weekly_window(&zone, today) };
+        let sections = if kind == "daily" { c.daily.sections.clone() } else { c.weekly.sections.clone() };
+        let built = {
+            let app = app.clone();
+            let kind = kind.to_owned();
+            tokio::task::spawn_blocking(move || build(&app, &kind, from, to, &sections, now)).await
+        };
+        drop(gate);
+        let error = match built {
+            Ok(Ok(mut r)) => {
+                done(&mut s);
+                save_sched(app, &s);
+                r.trigger = "schedule".into();
+                let quiet = kind == "daily"
+                    && c.daily.only_issues
+                    && r.sections.iter().all(|x| x.issues == 0 && x.obligations == 0);
+                if quiet {
+                    r.status = "quiet".into();
+                } else {
+                    send_report(app, &mut r, true).await;
+                }
+                store_report(app, &mut r);
+                info!("{kind} report {}: {}", r.id, r.status);
+                continue;
+            }
+            Ok(Err(e)) => format!("{e:#}"),
+            Err(e) => format!("生成过程意外中止：{e}"),
+        };
+        warn!("building the {kind} report failed (attempt {} of {BUILD_TRIES}): {error}", t.n);
+        let local = |ts: i64| zone.local(DateTime::<Utc>::from_timestamp(ts, 0).unwrap_or_default());
+        let what = if kind == "weekly" {
+            format!("📊 每周运行报告 {}–{}", local(from).format("%m-%d"), local(to - 1).format("%m-%d"))
+        } else {
+            format!("📋 每日巡检 {}", local(from).format("%m-%d"))
+        };
+        let last = t.n >= BUILD_TRIES;
+        let mut r = Report {
+            kind: kind.into(),
+            trigger: "schedule".into(),
+            generated_at: now.timestamp(),
+            from,
+            to,
+            zone: zone.describe(),
+            title: format!(
+                "{what}（生成失败，第 {}/{BUILD_TRIES} 次{}）",
+                t.n,
+                if last { "，今天不再重试" } else { "，15 分钟后重试" }
+            ),
+            status: "build_failed".into(),
+            error,
+            ..Default::default()
+        };
+        r.id = format!("{:012}-{kind}", now.timestamp());
+        store_report(app, &mut r);
+        if last {
+            done(&mut s);
+            save_sched(app, &s);
         }
     }
 }
@@ -1522,10 +2109,15 @@ pub async fn overview(_: Admin, State(app): State<Shared>) -> Response {
     };
     let zone = app.db.hub_zone();
     let offset = zone.offset(Utc::now()).local_minus_utc();
+    // The queue without the texts.
+    let pending: Vec<serde_json::Value> = retries(&app)
+        .iter()
+        .map(|r| json!({"due": r.due, "channel": r.channel, "title": r.title, "report": r.report, "events": r.events.len()}))
+        .collect();
     Json(json!({
         "config": config(&app), "defaults": Config::default(), "schedule": sched(&app),
-        "zone": { "name": app.db.get("timezone").unwrap_or_default(), "offset": offset }, "channels": crate::notify::configured(&app),
-        "reports": reports, "alerts": alerts_state(&app).open, "log": log,
+        "zone": { "name": app.db.get("timezone").unwrap_or_default(), "offset": offset }, "channels": crate::notify::channel_ids(&app),
+        "reports": reports, "alerts": alerts_state(&app).open, "log": log, "retries": pending,
     }))
     .into_response()
 }
@@ -1578,7 +2170,7 @@ pub async fn run_now(
     };
     r.trigger = if q.send { "test".into() } else { "manual".into() };
     if q.send {
-        send_report(&app, &mut r).await;
+        send_report(&app, &mut r, false).await;
     }
     if q.keep || q.send {
         store_report(&app, &mut r);
@@ -1601,7 +2193,25 @@ pub async fn resend(_: Admin, State(app): State<Shared>, Path(id): Path<String>)
         Ok(None) => return answer(StatusCode::NOT_FOUND, "报告不存在，可能已过保留期"),
         Err(e) => return fail(e),
     };
-    send_report(&app, &mut r).await;
+    if r.status == "build_failed" {
+        return answer(StatusCode::BAD_REQUEST, "这份报告没有生成成功，没有内容可发送");
+    }
+    // The earlier outcome is kept, and a pending automatic retry is dropped:
+    // this send replaces it.
+    if !r.delivery.is_empty() {
+        let at = r.delivery.iter().map(|d| d.at).max().unwrap_or(r.generated_at);
+        r.previous.push(Previous { at, status: r.status.clone(), delivery: std::mem::take(&mut r.delivery) });
+        if r.previous.len() > 10 {
+            r.previous.remove(0);
+        }
+    }
+    let mut queue = retries(&app);
+    let before = queue.len();
+    queue.retain(|x| x.report.as_deref() != Some(id.as_str()));
+    if queue.len() != before {
+        save_retries(&app, &queue);
+    }
+    send_report(&app, &mut r, false).await;
     if let Err(e) = app.db.set(&key, &serde_json::to_string(&r).expect("a report serializes")) {
         return fail(e);
     }
@@ -1722,11 +2332,73 @@ mod tests {
 
     #[test]
     fn messages_stay_within_channel_limits() {
-        let long: String = (0..400).map(|i| format!("• 节点{i}：内存 P95 95%\n")).collect();
-        let m = clip(&long, Some("https://hub.example.test/admin/inspect"));
+        let long: String = (0..400).map(|i| format!("• 节点{i}🔥：内存 P95 95%\n")).collect();
+        let link = Some("https://hub.example.test/admin/inspect");
+        let m = clip(&long, link, budget("webhook"));
         assert!(m.len() <= MESSAGE_BYTES, "{}", m.len());
         assert!(m.contains("其余见面板") && m.ends_with("/admin/inspect"));
-        assert_eq!(clip("短", None), "短");
+        // Telegram counts UTF-16 units (an emoji is two) up to 4096.
+        let t = clip(&long, link, budget("telegram"));
+        assert!(t.encode_utf16().count() <= TELEGRAM_UNITS, "{}", t.encode_utf16().count());
+        assert!(t.lines().count() > m.lines().count() * 2, "Telegram's room is used");
+        assert!(t.contains("其余见面板") && t.ends_with("/admin/inspect"));
+        assert_eq!(clip("短", None, budget("telegram")), "短");
+        // Every section survives in both, the longer list shortened more.
+        let sections = vec![
+            Section {
+                key: "resource".into(),
+                title: "资源".into(),
+                lines: (0..300).map(|i| format!("• 节点{i}：CPU P95 95%")).collect(),
+                ..Default::default()
+            },
+            Section {
+                key: "finance".into(),
+                title: "费用".into(),
+                lines: vec!["合计 ¥10".into()],
+                ..Default::default()
+            },
+        ];
+        for c in CHANNELS {
+            let text = render(&sections, 1, 0, link, budget(c));
+            assert!(text.contains("【费用】") && text.contains("合计 ¥10"), "{c}: {text}");
+            assert!(budget(c).size(&text) <= budget(c).limit(), "{c}");
+        }
+    }
+
+    #[test]
+    fn alert_texts_tell_recurrence_from_sustained_load() {
+        let c = Config::default().alerts;
+        let zone = Zone::hub(Some("Asia/Shanghai"));
+        let mut s = Alerts2::default();
+        let id = "res:1:cpu";
+        let t0 = 1_800_000_000; // a quarter hour
+        let mut e = Vec::new();
+        for i in 0..3 {
+            e = step(
+                &mut s,
+                &one(id, breach("近 1 小时 CPU P95 92%，均值 38%（分钟均值）")),
+                &c,
+                t0 + i * 900,
+            );
+        }
+        assert_eq!((e[0].hits, e[0].checks, e[0].since), (3, 3, t0));
+        let refs: Vec<&Event> = e.iter().collect();
+        for ch in CHANNELS {
+            let n = alert_note(&refs, &c, &zone, budget(ch)).unwrap();
+            assert!(n.message.contains("均值 38%"), "{}", n.message);
+            assert!(n.message.contains("连续 3 次检查超出，覆盖约 1.5 小时"), "{}", n.message);
+            assert!(
+                n.message.contains("相邻检查的时段互相重叠") && n.message.contains("不代表每分钟都处于高位")
+            );
+        }
+        // A reminder counts the evaluations with data and the breaches among them.
+        step(&mut s, &one(id, Reading::Normal), &c, t0 + 2_700);
+        step(&mut s, &one(id, Reading::Unknown), &c, t0 + 3_600);
+        let e = step(&mut s, &one(id, breach("95%")), &c, t0 + 1_800 + 24 * 3_600);
+        assert_eq!((e[0].kind.as_str(), e[0].checks, e[0].hits), ("reminder", 5, 4));
+        let refs: Vec<&Event> = e.iter().collect();
+        let n = alert_note(&refs, &c, &zone, budget("webhook")).unwrap();
+        assert!(n.message.contains("有数据的 5 次检查中 4 次超出"), "{}", n.message);
     }
 
     #[test]
@@ -1866,6 +2538,8 @@ mod tests {
         app.db.set("notify_webhook_url", &bad).unwrap();
         let (_, body) = send("POST", &format!("/api/inspect/reports/{id}/send"), "", true).await;
         assert_eq!(v(&body)["report"]["status"], "failed");
+        assert_eq!(v(&body)["report"]["previous"][0]["status"], "sent", "the earlier outcome is kept");
+        assert!(retries(&app).is_empty(), "a manual resend is not retried automatically");
         assert_eq!(refused.lock().unwrap().len(), 1, "a 404 is not retried");
         // Alerts: sustained CPU, confirmed over three evaluations, one notification;
         // the state survives a restart, so the next evaluation does not notify again.
@@ -1902,6 +2576,307 @@ mod tests {
                 assert!(!body.contains(leak), "{path} carries {leak}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A loopback receiver for either channel: keeps (path, body) and answers
+    /// whatever `status` holds at the time.
+    async fn catcher() -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        std::sync::Arc<std::sync::atomic::AtomicU16>,
+    ) {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use std::sync::{Arc, Mutex};
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let status = Arc::new(AtomicU16::new(200));
+        let (keep, answer) = (got.clone(), status.clone());
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let (keep, answer) = (keep.clone(), answer.clone());
+            async move {
+                keep.lock().unwrap().push((uri.path().to_owned(), body));
+                StatusCode::from_u16(answer.load(Ordering::SeqCst)).unwrap()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, got, status)
+    }
+
+    /// A receiver that reads the request and hangs up without answering: the
+    /// message may or may not have been taken.
+    async fn hangup() -> String {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let _ = s.read(&mut buf).await;
+            }
+        });
+        url
+    }
+
+    /// Per-kind channels, Telegram's own text, the scheduler under slot
+    /// contention and build failures, and the one retry: of definite failures
+    /// only, of the failed channel only, across a restart.
+    #[tokio::test]
+    async fn channels_retries_and_the_schedule() {
+        use crate::db::{Db, Node};
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+        use tokio::sync::Semaphore;
+
+        let dir = std::env::temp_dir().join(format!("monitor-inspect-ch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("live.db");
+        let app = Arc::new(crate::App::for_test(Db::open(file.to_str().unwrap()).unwrap()));
+        // Markup characters in a name: Telegram gets them verbatim, without a parse mode.
+        let name = "busy*_[x]<b>&\"{{site}}";
+        let busy = app
+            .db
+            .create_node(
+                &Node {
+                    name: name.into(),
+                    price: 5.0,
+                    currency: "USD".into(),
+                    billing_cycle: "monthly".into(),
+                    ..Default::default()
+                },
+                &"a".repeat(64),
+            )
+            .unwrap();
+        app.db.touch_seen(busy, 0, &json!({"mem_total": 1_000, "disk_total": 10_000})).unwrap();
+        let now = Utc::now();
+        for m in 0..60 {
+            let row = json!({"cpu": 97.0, "cpu_max": 99.0, "mem_used": 500, "disk_used": 2_000});
+            app.db.insert_metric(busy, (now.timestamp() / 60 - 60 + m) * 60, &row).unwrap();
+        }
+        app.db.commit_batch();
+        let (tg, tg_got, _) = catcher().await;
+        let (wh, wh_got, wh_status) = catcher().await;
+        *crate::notify::TEST_TELEGRAM_API.lock().unwrap() = Some(tg);
+        app.db.set("notify_telegram_token", "123456:test-token").unwrap();
+        app.db.set("notify_telegram_chat", "-1001").unwrap();
+        app.db.set("notify_webhook_url", &format!("{wh}/hook")).unwrap();
+        let zone = app.db.hub_zone();
+        let today = zone.local(now).date_naive();
+        let mut c = Config::default();
+        c.daily = Daily { enabled: true, time: "00:00".into(), only_issues: false, ..c.daily };
+        c.weekly = Weekly {
+            enabled: true,
+            time: "00:00".into(),
+            weekday: today.weekday().number_from_monday(),
+            ..c.weekly
+        };
+        c.alerts.enabled = true;
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        c.channels = Routes {
+            daily: ids(&["telegram"]),
+            weekly: ids(&["webhook"]),
+            alerts: ids(&["telegram", "webhook"]),
+            recovery: ids(&["telegram"]),
+        };
+        app.db.set(CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+        let stored = |app: &crate::App| -> Vec<Report> {
+            app.db
+                .prefixed(REPORT_PREFIX)
+                .unwrap()
+                .iter()
+                .map(|(_, v)| serde_json::from_str(v).unwrap())
+                .collect()
+        };
+
+        // Both analysis slots taken: nothing built, nothing counted, still due.
+        scheduled_reports(&app, now, &Semaphore::new(0)).await;
+        assert_eq!(sched(&app), Sched::default(), "contention leaves the report due");
+        assert!(stored(&app).is_empty());
+
+        // A build that fails is a failed build, not a failed delivery, and is tried again.
+        let away = rusqlite::Connection::open(&file).unwrap();
+        away.execute_batch("ALTER TABLE ping_task RENAME TO ping_task_away").unwrap();
+        scheduled_reports(&app, now, &Semaphore::new(2)).await;
+        let s = sched(&app);
+        assert_eq!((s.daily_last.clone(), s.tries["daily"].n, s.tries["weekly"].n), (None, 1, 1));
+        let failed = stored(&app);
+        assert_eq!(failed.len(), 2);
+        assert!(failed
+            .iter()
+            .all(|r| r.status == "build_failed" && r.delivery.is_empty() && !r.error.is_empty()));
+        assert!(failed[0].title.contains("生成失败，第 1/3 次，15 分钟后重试"), "{}", failed[0].title);
+        scheduled_reports(&app, now, &Semaphore::new(2)).await;
+        assert_eq!(sched(&app).tries["daily"].n, 1, "not before 15 minutes");
+        away.execute_batch("ALTER TABLE ping_task_away RENAME TO ping_task").unwrap();
+        let mut s = sched(&app);
+        s.tries.get_mut("daily").unwrap().next = 0;
+        // The weekly report used every attempt, the last by a hub that crashed.
+        s.tries.insert("weekly".into(), Try { date: today.to_string(), n: BUILD_TRIES, next: 0 });
+        save_sched(&app, &s);
+        scheduled_reports(&app, now, &Semaphore::new(2)).await;
+        let s = sched(&app);
+        assert_eq!(
+            (s.daily_last.clone(), s.weekly_last.clone()),
+            (Some(today.to_string()), Some(today.to_string()))
+        );
+        assert!(s.tries.is_empty());
+        assert!(wh_got.lock().unwrap().is_empty(), "the exhausted weekly report is not built again");
+        // The daily report went to Telegram only, as plain text.
+        let (path, body) = tg_got.lock().unwrap()[0].clone();
+        assert_eq!(path, "/bot123456:test-token/sendMessage");
+        let tg_body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(tg_body.get("parse_mode").is_none(), "{body}");
+        assert_eq!(tg_body["chat_id"], "-1001");
+        assert!(tg_body["text"].as_str().unwrap().starts_with("📋 每日巡检"), "{body}");
+        let daily = stored(&app).into_iter().find(|r| r.status == "sent").unwrap();
+        assert_eq!((daily.delivery.len(), daily.delivery[0].id.as_str()), (1, "telegram"));
+        assert!(daily.messages["telegram"].encode_utf16().count() <= TELEGRAM_UNITS);
+        assert!(daily.messages["webhook"].len() <= MESSAGE_BYTES);
+
+        // Alerts: Telegram accepts, the webhook refuses (401): only the webhook is retried.
+        wh_status.store(401, Ordering::SeqCst);
+        let online = std::collections::HashSet::from([busy]);
+        let t = now.timestamp();
+        for i in 0..3 {
+            evaluate(&app, t + i, &online).await.unwrap();
+        }
+        assert_eq!(tg_got.lock().unwrap().len(), 2);
+        let alert_text = serde_json::from_str::<serde_json::Value>(&tg_got.lock().unwrap()[1].1).unwrap()
+            ["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(alert_text.contains(&format!("{name} CPU 持续偏高")), "{alert_text}");
+        assert_eq!(wh_got.lock().unwrap().len(), 1, "a refusal is not repeated at once");
+        let queue = retries(&app);
+        assert_eq!((queue.len(), queue[0].channel.as_str()), (1, "webhook"));
+        let log = |app: &crate::App| -> Vec<Event> {
+            app.db
+                .prefixed(LOG_PREFIX)
+                .unwrap()
+                .iter()
+                .map(|(_, v)| serde_json::from_str(v).unwrap())
+                .collect()
+        };
+        assert_eq!(log(&app)[0].delivery, "partial");
+        // The queue survives a restart; the retry waits 15 minutes and goes out once.
+        let restarted = crate::App::for_test(Db::open(file.to_str().unwrap()).unwrap());
+        run_retries(&restarted, t + 60).await;
+        assert_eq!(wh_got.lock().unwrap().len(), 1, "not yet due");
+        wh_status.store(200, Ordering::SeqCst);
+        run_retries(&restarted, t + 2 + RETRY_AFTER).await;
+        run_retries(&restarted, t + 2 + 2 * RETRY_AFTER).await;
+        assert_eq!(wh_got.lock().unwrap().len(), 2, "one retry, once");
+        assert_eq!(tg_got.lock().unwrap().len(), 2, "the channel that succeeded is not sent again");
+        let retried: serde_json::Value = serde_json::from_str(&wh_got.lock().unwrap()[1].1).unwrap();
+        assert_eq!(retried["event"], "anomaly", "the webhook contract is unchanged");
+        let e = &log(&restarted)[0];
+        let hook = e.deliveries.iter().find(|d| d.id == "webhook").unwrap();
+        assert!(!hook.ok && hook.retry.as_ref().unwrap().ok, "the failure and the retry both kept");
+        assert_eq!(e.delivery, "sent");
+        assert!(retries(&restarted).is_empty());
+
+        // An uncertain outcome (no answer) is recorded as such and not retried.
+        let mut c2 = config(&app);
+        c2.channels.daily = ids(&["webhook"]);
+        app.db.set(CONFIG_KEY, &serde_json::to_string(&c2).unwrap()).unwrap();
+        app.db.set("notify_webhook_url", &hangup().await).unwrap();
+        save_sched(&app, &Sched { weekly_last: Some(today.to_string()), ..Default::default() });
+        // Weekly: a definite refusal, retried later into success, then resent by hand.
+        let mut r = build(&app, "weekly", 0, 3_600, &["finance".into()], now).unwrap();
+        r.generated_at += 1;
+        scheduled_reports(&app, now, &Semaphore::new(2)).await;
+        let unsure = stored(&app).into_iter().filter(|r| r.status == "uncertain").collect::<Vec<_>>();
+        assert_eq!(unsure.len(), 1);
+        assert!(!unsure[0].delivery[0].definite && unsure[0].delivery[0].error.contains("可能已送达"));
+        assert!(retries(&app).is_empty(), "an uncertain delivery is not retried");
+        app.db.set("notify_webhook_url", &format!("{wh}/hook")).unwrap();
+        wh_status.store(401, Ordering::SeqCst);
+        send_report(&app, &mut r, true).await;
+        store_report(&app, &mut r);
+        assert_eq!(r.status, "retrying");
+        wh_status.store(200, Ordering::SeqCst);
+        run_retries(&app, Utc::now().timestamp() + RETRY_AFTER + 1).await;
+        let after: Report =
+            serde_json::from_str(&app.db.get(&format!("{REPORT_PREFIX}{}", r.id)).unwrap()).unwrap();
+        assert_eq!(after.status, "sent");
+        assert_eq!(after.delivery[0].error, "对方拒绝了鉴权，检查 URL 或请求头里的凭据（HTTP 401）");
+        *crate::notify::TEST_TELEGRAM_API.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A weekly report built on Monday at 09:00, when single probe results
+    /// reach back only 7 days, so the week's first hours are gone from them:
+    /// read from hours it covers the whole week.
+    #[tokio::test]
+    async fn the_weekly_report_reads_a_whole_week_past_the_raw_retention() {
+        use crate::db::{Db, Node, PingTask};
+        let dir = std::env::temp_dir().join(format!("monitor-inspect-wk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = crate::App::for_test(Db::open(dir.join("live.db").to_str().unwrap()).unwrap());
+        app.db.set("timezone", "UTC").unwrap();
+        let zone = app.db.hub_zone();
+        let a =
+            app.db.create_node(&Node { name: "a".into(), ..Default::default() }, &"a".repeat(64)).unwrap();
+        let task = app
+            .db
+            .save_ping_task(&PingTask {
+                name: "cf".into(),
+                target: "1.1.1.1:443".into(),
+                interval: 60,
+                nodes: vec![a],
+                ..Default::default()
+            })
+            .unwrap();
+        // "Now" is the last Monday 09:00 UTC before the real clock, so prune's
+        // real clock and the report agree on what is raw.
+        let real = Utc::now();
+        let mut monday = real.date_naive();
+        while monday.weekday() != chrono::Weekday::Mon
+            || monday.and_hms_opt(9, 0, 0).unwrap().and_utc() > real
+        {
+            monday -= Days::days(1);
+        }
+        let at = monday.and_hms_opt(9, 0, 0).unwrap().and_utc();
+        let (from, to) = weekly_window(&zone, monday);
+        assert_eq!(to - from, 7 * 86_400);
+        // Every minute from the week before the report's week to now: results and online rows.
+        let (start, end) = (from - 7 * 86_400, real.timestamp() / 60 * 60);
+        let mut results = Vec::new();
+        for ts in (start..end).step_by(60) {
+            results.push((task, ts, 20 + (ts / 60) % 7));
+            app.db.insert_metric(a, ts, &json!({"cpu": 1.0})).unwrap();
+        }
+        app.db.insert_pings(a, &results).unwrap();
+        app.db.commit_batch();
+        app.db.set(crate::db::ROLLED, &start.to_string()).unwrap();
+        app.db.roll_up(real.timestamp(), 30).unwrap();
+        // Raw kept as on a live hub at that Monday 09:00: the last 7 days.
+        let raw_from = at.timestamp() - 7 * 86_400;
+        let c = rusqlite::Connection::open(dir.join("live.db")).unwrap();
+        c.execute("DELETE FROM ping_record WHERE ts < ?1", [raw_from]).unwrap();
+        c.execute("DELETE FROM metric WHERE ts < ?1", [raw_from]).unwrap();
+        assert!(raw_from > from, "the week's first hours are past the raw retention");
+        let nc = crate::network::config(&app);
+        let window = |hourly| crate::network::Window { days: 7, hourly, since: from, now: to, kept_days: 0 };
+        let raw =
+            crate::network::analyse(&app, a, task, 60, None, &window(false), &zone, &nc, false).unwrap().0;
+        let hours =
+            crate::network::analyse(&app, a, task, 60, None, &window(true), &zone, &nc, false).unwrap().0;
+        assert!(raw.all.attempts < 7 * 1_440, "single results miss the start: {}", raw.all.attempts);
+        assert_eq!(hours.all.attempts, 7 * 1_440, "hours hold the whole week");
+        let r = build_with(&app, "weekly", from, to, &["network".into()], at, Default::default()).unwrap();
+        let lines = &r.sections[0].lines;
+        assert!(lines[0].starts_with("小时汇总"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("不足本期的 90%")), "a complete week: {lines:?}");
+        // The daily report keeps single results, inside the raw week.
+        let (df, dt) = daily_window(&zone, monday);
+        let d = build_with(&app, "daily", df, dt, &["network".into()], at, Default::default()).unwrap();
+        assert!(d.sections[0].lines[0].starts_with("单次探测结果"), "{:?}", d.sections[0].lines);
+        assert!(!d.sections[0].lines.iter().any(|l| l.contains("不足本期")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1955,6 +2930,108 @@ mod tests {
         let t = std::time::Instant::now();
         let r = readings(&app, last, &Default::default()).unwrap();
         println!("alert evaluation, all offline: {} ms, {} conditions", t.elapsed().as_millis(), r.len());
+    }
+
+    /// Notification examples for both channels from a copy of a synthetic
+    /// database, through loopback receivers only:
+    /// `INSPECT_EXAMPLES_DB=<copy> INSPECT_EXAMPLES_OUT=<dir> INSPECT_BENCH_NOW=<unix>
+    /// cargo test examples_for_both_channels -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn examples_for_both_channels() {
+        let (Ok(path), Ok(out)) =
+            (std::env::var("INSPECT_EXAMPLES_DB"), std::env::var("INSPECT_EXAMPLES_OUT"))
+        else {
+            return;
+        };
+        let app = std::sync::Arc::new(crate::App::for_test(crate::db::Db::open(&path).unwrap()));
+        let now: i64 = std::env::var("INSPECT_BENCH_NOW").unwrap().parse().unwrap();
+        let (tg, tg_got, _) = catcher().await;
+        let (wh, wh_got, wh_status) = catcher().await;
+        *crate::notify::TEST_TELEGRAM_API.lock().unwrap() = Some(tg);
+        app.db.set("notify_telegram_token", "123456:example-token").unwrap();
+        app.db.set("notify_telegram_chat", "-1001").unwrap();
+        app.db.set("notify_webhook_url", &format!("{wh}/hook")).unwrap();
+        // A WeCom group bot's text message, as such a template is usually written.
+        app.db
+            .set("notify_webhook_body", r#"{"msgtype":"text","text":{"content":"{{title}}\n{{message}}"}}"#)
+            .unwrap();
+        let mut c = Config::default();
+        c.alerts.enabled = true;
+        app.db.set(CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+        // Online: nodes with a minute row in the last five minutes.
+        let online: std::collections::HashSet<i64> = app
+            .db
+            .nodes()
+            .unwrap()
+            .iter()
+            .filter(|n| {
+                let mut seen = false;
+                app.db.analysis_rows_until(n.id, now - 300, now, false, |_| seen = true).unwrap();
+                seen
+            })
+            .map(|n| n.id)
+            .collect();
+        let at = DateTime::<Utc>::from_timestamp(now, 0).unwrap();
+        let zone = app.db.hub_zone();
+        let today = zone.date(at);
+        let mut names = Vec::new();
+        for kind in ["daily", "weekly"] {
+            let (from, to) =
+                if kind == "daily" { daily_window(&zone, today) } else { weekly_window(&zone, today) };
+            let sections = if kind == "daily" { c.daily.sections.clone() } else { c.weekly.sections.clone() };
+            let mut r = build_with(&app, kind, from, to, &sections, at, online.clone()).unwrap();
+            send_report(&app, &mut r, false).await;
+            names.push(kind);
+        }
+        for i in 0..3 {
+            evaluate(&app, now - 1_800 + i * 900, &online).await.unwrap();
+        }
+        if tg_got.lock().unwrap().len() > 2 {
+            names.push("anomaly");
+        }
+        std::fs::create_dir_all(&out).unwrap();
+        let tg = tg_got.lock().unwrap().clone();
+        let wh = wh_got.lock().unwrap().clone();
+        for (i, kind) in names.iter().enumerate() {
+            let t: serde_json::Value = serde_json::from_str(&tg[i].1).unwrap();
+            let w: serde_json::Value = serde_json::from_str(&wh[i].1).unwrap();
+            let text = t["text"].as_str().unwrap();
+            let content = w["text"]["content"].as_str().unwrap();
+            std::fs::write(format!("{out}/telegram-{kind}.txt"), text).unwrap();
+            std::fs::write(
+                format!("{out}/telegram-{kind}.request.json"),
+                serde_json::to_string_pretty(&t).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(format!("{out}/wecom-{kind}.txt"), content).unwrap();
+            std::fs::write(
+                format!("{out}/wecom-{kind}.request.json"),
+                serde_json::to_string_pretty(&w).unwrap(),
+            )
+            .unwrap();
+            println!(
+                "{kind}: Telegram {} UTF-16 units of 4096, WeCom content {} bytes of 2048 (body {} bytes)",
+                text.encode_utf16().count(),
+                content.len(),
+                wh[i].1.len()
+            );
+        }
+        // For the page: stored snapshots, the weekly one refused by the webhook
+        // (401) and retried into success, Telegram delivered first time.
+        for kind in ["daily", "weekly"] {
+            let (from, to) =
+                if kind == "daily" { daily_window(&zone, today) } else { weekly_window(&zone, today) };
+            let sections = if kind == "daily" { c.daily.sections.clone() } else { c.weekly.sections.clone() };
+            let mut r = build_with(&app, kind, from, to, &sections, at, online.clone()).unwrap();
+            r.trigger = "schedule".into();
+            wh_status.store(if kind == "weekly" { 401 } else { 200 }, std::sync::atomic::Ordering::SeqCst);
+            send_report(&app, &mut r, true).await;
+            store_report(&app, &mut r);
+        }
+        wh_status.store(200, std::sync::atomic::Ordering::SeqCst);
+        run_retries(&app, Utc::now().timestamp() + RETRY_AFTER + 1).await;
+        *crate::notify::TEST_TELEGRAM_API.lock().unwrap() = None;
     }
 
     async fn send_after(app: &std::sync::Arc<crate::App>, method: &str, path: &str) -> (StatusCode, String) {

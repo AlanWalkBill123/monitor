@@ -273,6 +273,35 @@ impl Channel {
             Channel::Webhook { .. } => "Webhook",
         }
     }
+
+    /// Enhanced fork: the id the inspection settings select a channel by.
+    fn id(&self) -> &'static str {
+        match self {
+            Channel::Telegram { .. } => "telegram",
+            Channel::Webhook { .. } => "webhook",
+        }
+    }
+}
+
+/// The Bot API's base. Tests point it at a loopback receiver; a build always
+/// talks to Telegram itself, and nothing at run time can change that.
+#[cfg(not(test))]
+fn telegram_api() -> String {
+    "https://api.telegram.org".into()
+}
+
+#[cfg(test)]
+pub(crate) static TEST_TELEGRAM_API: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn telegram_api() -> String {
+    TEST_TELEGRAM_API.lock().unwrap().clone().unwrap_or_else(|| "http://127.0.0.1:9".into())
+}
+
+/// Enhanced fork: the ids of the configured channels, for the inspection
+/// settings (src/inspect.rs).
+pub fn channel_ids(app: &App) -> Vec<&'static str> {
+    channels(app).iter().map(Channel::id).collect()
 }
 
 /// Enhanced fork: whether any channel is configured, for the collection digest
@@ -307,6 +336,10 @@ fn channels(app: &App) -> Vec<Channel> {
 /// says, composed here from the status rather than quoted from the answer.
 struct Failure {
     retry: bool,
+    /// Enhanced fork: the far end certainly did not accept the message: it
+    /// answered with an error, or no connection was made. A timeout or a
+    /// connection lost mid-request is uncertain: the message may have arrived.
+    definite: bool,
     reason: String,
     shown: String,
 }
@@ -335,7 +368,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
         // Plain text: under a parse mode Telegram rejects a message whose node
         // name happens to contain markup.
         Channel::Telegram { token, chat, text } => client()
-            .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
+            .post(format!("{}/bot{token}/sendMessage", telegram_api()))
             .json(&json!({"chat_id": chat, "text": render(text, note, &site, app.db.hub_zone(), false)})),
         Channel::Webhook { url, headers, body } => {
             // `insert` into one map: `RequestBuilder::header` and `HeaderMap::extend`
@@ -345,6 +378,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
             map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             let headers = parse_headers(headers).map_err(|reason| Failure {
                 retry: false,
+                definite: true,
                 shown: reason.clone(),
                 reason,
             })?;
@@ -359,6 +393,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
     // and the panel.
     let mut response = request.send().await.map_err(|e| Failure {
         retry: true,
+        definite: e.is_connect() && !e.is_timeout(),
         shown: if e.is_timeout() { "请求超时" } else { "连不上对方服务器" }.into(),
         reason: format!("{:#}", anyhow::Error::from(e.without_url())),
     })?;
@@ -383,6 +418,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
     };
     Err(Failure {
         retry: status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS,
+        definite: true,
         shown: format!("{why}（HTTP {code}）"),
         reason: format!(
             "{status}: {}",
@@ -425,37 +461,59 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
     }
 }
 
-/// Enhanced fork: one channel's outcome for [`deliver_now`].
+/// Enhanced fork: one channel's outcome for [`deliver_to`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Delivery {
+    /// `telegram` or `webhook`.
+    pub id: &'static str,
     pub channel: &'static str,
     pub ok: bool,
+    /// Not delivered for certain: the far end refused it, or could not be
+    /// reached. `ok` and `definite` both false is uncertain: it timed out or
+    /// the connection broke after the request went out, so it may have arrived.
+    pub definite: bool,
     pub attempts: u32,
     /// The panel's wording of the failure, never the far end's text.
     pub error: String,
 }
 
-/// Enhanced fork: delivers `note` now, with the same retries as [`deliver`],
-/// and reports each channel's outcome, for the inspection reports and alerts
-/// (src/inspect.rs). An empty list means no channel is configured. A success
-/// is the far end's 2xx; nothing here can make a webhook idempotent, so a retry
-/// after a lost answer can deliver twice.
-pub async fn deliver_now(app: &App, mut note: Note) -> Vec<Delivery> {
-    note.time = Utc::now().timestamp();
+/// Enhanced fork: delivers each note to the channel it is keyed by, now, for
+/// the inspection reports and alerts (src/inspect.rs), and reports each
+/// channel's outcome. Each channel gets its own note, so each can be cut to
+/// its own length limit. A note for a channel that is not configured is
+/// skipped; an empty list means none was.
+///
+/// Within the call a channel is tried again (up to `ATTEMPTS`, 10 s apart)
+/// only after a definite, transient failure (429, 5xx, no connection). An
+/// uncertain outcome is never repeated here: it may already have arrived, and
+/// nothing can make a webhook idempotent.
+pub async fn deliver_to(app: &App, notes: &[(String, Note)]) -> Vec<Delivery> {
+    let now = Utc::now().timestamp();
     let mut out = Vec::new();
     for channel in channels(app) {
-        let mut d = Delivery { channel: channel.name(), ok: false, attempts: 0, error: String::new() };
+        let Some((_, note)) = notes.iter().find(|(id, _)| id == channel.id()) else { continue };
+        let note = Note { time: now, ..note.clone() };
+        let mut d = Delivery {
+            id: channel.id(),
+            channel: channel.name(),
+            ok: false,
+            definite: false,
+            attempts: 0,
+            error: String::new(),
+        };
         for attempt in 1..=ATTEMPTS {
             d.attempts = attempt;
             match post(app, &channel, &note).await {
                 Ok(()) => {
                     d.ok = true;
+                    d.definite = false;
                     d.error.clear();
                     break;
                 }
                 Err(f) => {
-                    d.error = f.shown;
-                    if !f.retry || attempt == ATTEMPTS {
+                    d.definite = f.definite;
+                    d.error = if f.definite { f.shown } else { format!("{}，可能已送达", f.shown) };
+                    if !(f.retry && f.definite) || attempt == ATTEMPTS {
                         warn!("{} report {:?} not delivered: {}", channel.name(), note.title, f.reason);
                         break;
                     }
