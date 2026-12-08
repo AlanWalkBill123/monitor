@@ -36,6 +36,12 @@ import {
 import { money } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
 import { dueLabel, PaymentHistory, ReceiveDialog } from "@/pages/Collections"
+import { EMPTY_META, metaByName, type ServiceMeta } from "@/lib/services"
+import { ServiceList } from "@/pages/ServiceMeta"
+
+/** The metadata map in one order, whichever side sorted it. */
+const canonMeta = (r: Record<string, ServiceMeta>) =>
+  JSON.stringify(Object.keys(r).sort().map((k) => [k, { ...EMPTY_META, ...r[k] }]))
 
 const daysUntil = (date: string) => Math.round((Date.parse(date) - Date.parse(today())) / 86_400_000)
 
@@ -56,6 +62,10 @@ export function useAssetDraft(id: number) {
   // Each part as last loaded or saved, to tell an edit from none.
   const [loaded, setLoaded] = useState("")
   const [loadedProjects, setLoadedProjects] = useState("[]")
+  // Enhanced fork (Phase 11): each service's structured details, by row.
+  const [meta, setMeta] = useState<ServiceMeta[]>([])
+  const [loadedMeta, setLoadedMeta] = useState("[]")
+  const [facts, setFacts] = useState<{ os: string; kernel: string; agent_version: string } | null>(null)
   const { rates } = useFx()
   useEffect(() => {
     Promise.all([loadAsset(id), loadBook(id), loadAssets()]).then(
@@ -66,6 +76,15 @@ export function useAssetDraft(id: number) {
         setProjects(b.projects)
         setLoadedProjects(JSON.stringify(b.projects))
         setUsed([...new Set(Object.values(all).flatMap((a) => a.purposes))])
+        api<{ meta: Record<string, ServiceMeta>; node: { os: string; kernel: string; agent_version: string } }>(`/assets/${id}/services`).then(
+          (r) => {
+            setMeta(mine.services.map((sv) => ({ ...EMPTY_META, ...r.meta[sv.name] })))
+            setLoadedMeta(canonMeta(r.meta))
+            setFacts(r.node)
+          },
+          // An older hub has no such route: the list works as before.
+          () => setMeta(mine.services.map(() => EMPTY_META)),
+        )
       },
       (e: Error) => setError(e.message),
     )
@@ -83,6 +102,7 @@ export function useAssetDraft(id: number) {
   }, [id])
   const mainDirty = !!draft && JSON.stringify(draft) !== loaded
   const projectsDirty = !!book && JSON.stringify(projects) !== loadedProjects
+  const metaDirty = !!draft && canonMeta(metaByName(draft.services, meta)) !== loadedMeta
   return {
     id,
     draft,
@@ -95,13 +115,27 @@ export function useAssetDraft(id: number) {
     rates,
     error,
     used,
-    dirty: mainDirty || projectsDirty,
+    meta,
+    facts,
+    /** The service rows and their details, changed together so they stay aligned. */
+    setServices(services: Asset["services"], list: ServiceMeta[]) {
+      if (draft) setDraft({ ...draft, services })
+      setMeta(list)
+    },
+    dirty: mainDirty || projectsDirty || metaDirty,
     async save() {
       if (draft && mainDirty) {
         // What was left blank is dropped rather than refused: an empty service row.
         const body: Asset = { ...draft, services: draft.services.filter((s) => s.name.trim() || s.note.trim()) }
         await api(`/assets/${id}`, { method: "PUT", body: JSON.stringify(body) })
         setLoaded(JSON.stringify(draft))
+      }
+      if (draft && (metaDirty || mainDirty)) {
+        const r = await api<{ meta: Record<string, ServiceMeta> }>(`/assets/${id}/services`, {
+          method: "PUT",
+          body: JSON.stringify({ meta: metaByName(draft.services, meta) }),
+        })
+        setLoadedMeta(canonMeta(r.meta))
       }
       if (book && projectsDirty) {
         const r = await api<{ book: Book }>(`/assets/${id}/recovery`, {
@@ -226,37 +260,7 @@ export function AssetFields({ asset, price, currency, cycle }: {
         </section>
       )}
 
-      <section className="space-y-2">
-        <h3 className="text-sm font-medium">服务清单</h3>
-        <p className="text-xs text-muted-foreground">手动维护这台机器上跑的服务。不要填写密码、令牌等凭据。</p>
-        {draft.services.map((s, i) => (
-          <div key={i} className="flex gap-2">
-            <Input
-              aria-label="服务名称"
-              className="w-40 shrink-0"
-              maxLength={40}
-              value={s.name}
-              placeholder="如 Vaultwarden"
-              onChange={(ev) => set("services", draft.services.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)))}
-            />
-            <Input
-              aria-label="服务说明"
-              maxLength={200}
-              value={s.note}
-              placeholder="说明（可选）"
-              onChange={(ev) => set("services", draft.services.map((x, j) => (j === i ? { ...x, note: ev.target.value } : x)))}
-            />
-            <Button type="button" variant="ghost" size="icon" aria-label="移除" onClick={() => set("services", draft.services.filter((_, j) => j !== i))}>
-              <X />
-            </Button>
-          </div>
-        ))}
-        {draft.services.length < 30 && (
-          <Button type="button" variant="outline" size="sm" onClick={() => set("services", [...draft.services, { name: "", note: "" }])}>
-            <Plus /> 添加服务
-          </Button>
-        )}
-      </section>
+      <ServiceList asset={asset} />
 
       <Field label="私有备注" hint="仅管理员可见，最多 1000 字">
         <textarea

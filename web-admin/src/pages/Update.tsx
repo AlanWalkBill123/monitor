@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch"
 import { Command, copy, OptionRow } from "@/components/common"
 import { api, behind, type Node, outdatedAgents } from "@/lib/api"
 import { upgradeCommand } from "@/lib/commands"
+import { isCustomLinux } from "@/lib/exposure"
 import { linuxNodes } from "@/lib/windows"
 import { EnhancedHubNote, WindowsUpdateCard } from "@/pages/Windows"
 
@@ -77,7 +78,10 @@ export function Update({ versions, reload, nodes, site, refusal }: {
   const [saving, setSaving] = useState(false)
   if (!versions) return null
   // Enhanced fork: Windows nodes have their own card and are never offered the Linux command.
-  const outdated = outdatedAgents(linuxNodes(nodes), versions.agent_latest)
+  // Enhanced fork (Phase 11): custom Linux edition nodes are upgraded with
+  // their own verified installer, never the official command below.
+  const custom = linuxNodes(nodes).filter(isCustomLinux)
+  const outdated = outdatedAgents(linuxNodes(nodes).filter((n) => !isCustomLinux(n)), versions.agent_latest)
   const offline = outdated.filter((n) => !n.online).length
   const upgrade = refusal ? "" : upgradeCommand(site)
   const unreachable = !versions.hub_latest && !versions.agent_latest
@@ -133,6 +137,14 @@ export function Update({ versions, reload, nodes, site, refusal }: {
               : "查不到版本"}
           </span>
         </div>
+        {/* Enhanced fork (Phase 11): the command below would replace the custom
+            edition with the official agent, so those nodes are left out of it. */}
+        {custom.length > 0 && (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            另有 {custom.length} 台运行定制版 Linux agent（{custom.map((n) => n.name).join("、")}），不在此列，也不要对它们执行下面的命令：
+            它们用经签名校验的定制版安装器升级，见「暴露面监控」和 custom/EXPOSURE.md。
+          </p>
+        )}
         {/* Also where the lookup failed: the command does not depend on it, and a
             hub that fetches agents through the GitHub proxy cannot read tags. */}
         {(outdated.length > 0 || !versions.agent_latest) && (

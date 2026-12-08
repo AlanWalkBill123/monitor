@@ -1,0 +1,6 @@
+# Enhanced fork (Phase 11): the custom Linux agent edition this hub relays at
+# /agent/custom/<file>, for nodes that cannot reach GitHub. One line:
+#   <version> <AlanWalkBill123/agent tag custom-linux-v…> <SHA-256 of the x86_64 manifest> <SHA-256 of the aarch64 manifest>
+# Empty until the owner has published a signed release (custom/EXPOSURE.md).
+# The hub only relays files that match these manifests; nodes verify the
+# manifests' signatures themselves with keys the hub never carries.

@@ -300,11 +300,176 @@ pub async fn save(
     }
 }
 
+// ---- Enhanced fork (Phase 11): structured service metadata ----
+//
+// Kept beside the record rather than in `Service`, which custom.7 parses with
+// `deny_unknown_fields`: a rollback to it must still read every asset. One
+// row per node, `asset:svc:<id>`, a map from service name to its metadata;
+// entries whose service was renamed or removed are dropped on the next save
+// and never shown.
+
+pub const SERVICE_META_PREFIX: &str = "asset:svc:";
+
+const INSTALLS: [&str; 6] = ["", "package", "docker", "binary", "script", "other"];
+const VERSION_SOURCES: [&str; 5] = ["", "installed_package", "running_verified", "manual", "unknown"];
+const ACCESS: [&str; 8] = ["", "public", "reverse_proxy", "overlay", "private", "loopback", "none", "other"];
+const IMPORTANCE: [&str; 5] = ["", "critical", "high", "normal", "low"];
+
+/// What is known about one service's software, and how it is known. Every
+/// field is optional, entered by hand; nothing here is collected.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct ServiceMeta {
+    /// The software or project, e.g. Vaultwarden.
+    pub software: String,
+    /// package | docker | binary | script | other
+    pub install: String,
+    pub version: String,
+    /// installed_package (what is on disk, not necessarily running) |
+    /// running_verified (checked against the running service) | manual |
+    /// unknown
+    pub version_source: String,
+    /// When the version was last checked, Unix seconds; 0 never.
+    pub verified_at: i64,
+    /// An image reference, e.g. vaultwarden/server:1.32.0. A tag is not a
+    /// version: `latest` names whatever was pulled last.
+    pub image: String,
+    /// sha256:<64 hex>: identifies the image exactly, not its version.
+    pub digest: String,
+    /// How it is reached: public | reverse_proxy | overlay | private |
+    /// loopback | none | other. Declared, not observed.
+    pub access: String,
+    /// The official project or advisory page, http(s).
+    pub reference: String,
+    /// critical | high | normal | low
+    pub importance: String,
+}
+
+pub fn validate_meta(mut m: ServiceMeta) -> Result<ServiceMeta, String> {
+    text(&mut m.software, 60, false, "软件名称")?;
+    text(&mut m.version, 40, false, "版本")?;
+    text(&mut m.image, 200, false, "镜像")?;
+    text(&mut m.digest, 80, false, "镜像摘要")?;
+    text(&mut m.reference, 200, false, "参考链接")?;
+    let one = |v: &str, of: &[&str], field: &str| {
+        if of.contains(&v) {
+            Ok(())
+        } else {
+            Err(format!("{field}的取值不对"))
+        }
+    };
+    one(&m.install, &INSTALLS, "安装方式")?;
+    one(&m.version_source, &VERSION_SOURCES, "版本来源")?;
+    one(&m.access, &ACCESS, "访问方式")?;
+    one(&m.importance, &IMPORTANCE, "重要程度")?;
+    if m.version.eq_ignore_ascii_case("latest") || m.version.eq_ignore_ascii_case("stable") {
+        return Err("latest、stable 是镜像标签，不是版本号；版本不明时留空并把来源选为「未知」".into());
+    }
+    if !m.digest.is_empty() {
+        let hex = m.digest.strip_prefix("sha256:").unwrap_or("");
+        if !(hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err("镜像摘要应为 sha256: 加 64 位十六进制".into());
+        }
+        m.digest = format!("sha256:{}", hex.to_ascii_lowercase());
+    }
+    if !m.reference.is_empty() && !(m.reference.starts_with("https://") || m.reference.starts_with("http://"))
+    {
+        return Err("参考链接要以 https:// 或 http:// 开头".into());
+    }
+    let now = chrono::Utc::now().timestamp();
+    if m.verified_at < 0 || m.verified_at > now + 86_400 {
+        return Err("核实时间不对".into());
+    }
+    if m.version_source == "running_verified" && m.version.is_empty() {
+        return Err("「已核实运行版本」需要填写版本".into());
+    }
+    Ok(m)
+}
+
+fn metas_of(raw: Option<String>) -> BTreeMap<String, ServiceMeta> {
+    raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default()
+}
+
+/// `GET /api/assets/{id}/services`: the metadata of node `id`'s services, by
+/// name, with the versions the hub already knows of the node.
+pub async fn services_meta(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    let node = match app.db.node(id) {
+        Ok(Some(n)) => n,
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "节点不存在，可能已被删除"),
+        Err(e) => return fail(e),
+    };
+    let names: Vec<String> = match app.db.lookup(&format!("{PREFIX}{id}")) {
+        Ok(raw) => raw
+            .and_then(|r| parse(id, &r))
+            .map(|a| a.services.into_iter().map(|s| s.name).collect())
+            .unwrap_or_default(),
+        Err(e) => return fail(e),
+    };
+    let mut meta = match app.db.lookup(&format!("{SERVICE_META_PREFIX}{id}")) {
+        Ok(raw) => metas_of(raw),
+        Err(e) => return fail(e),
+    };
+    meta.retain(|k, _| names.contains(k));
+    Json(json!({
+        "meta": meta,
+        "node": { "os": node.os, "kernel": node.kernel, "agent_version": node.agent_version },
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetaBody {
+    pub meta: BTreeMap<String, ServiceMeta>,
+}
+
+/// `PUT /api/assets/{id}/services`: replaces the metadata, kept only for
+/// services the node's record lists.
+pub async fn save_services_meta(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Result<Json<MetaBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else { return answer(StatusCode::BAD_REQUEST, "服务信息格式不对") };
+    if body.meta.len() > MAX_SERVICES {
+        return answer(StatusCode::BAD_REQUEST, format!("服务清单最多 {MAX_SERVICES} 项"));
+    }
+    let mut clean = BTreeMap::new();
+    for (name, m) in body.meta {
+        match validate_meta(m) {
+            Ok(m) if m != ServiceMeta::default() => {
+                clean.insert(name, m);
+            }
+            Ok(_) => {}
+            Err(message) => return answer(StatusCode::BAD_REQUEST, format!("{name}：{message}")),
+        }
+    }
+    let result = app.db.edit_node_records(id, &[PREFIX, SERVICE_META_PREFIX], |rows| {
+        let names: Vec<String> = rows[0]
+            .as_deref()
+            .and_then(|r| parse(id, r))
+            .map(|a| a.services.into_iter().map(|s| s.name).collect())
+            .unwrap_or_default();
+        clean.retain(|k, _| names.contains(k));
+        rows[1] = (!clean.is_empty()).then(|| serde_json::to_string(&clean).expect("metadata serializes"));
+        clean.clone()
+    });
+    match result {
+        Ok(Some(meta)) => Json(json!({ "ok": true, "meta": meta })).into_response(),
+        Ok(None) => answer(StatusCode::NOT_FOUND, "节点不存在，可能已被删除"),
+        Err(e) => fail(e),
+    }
+}
+
 /// Called once a node is deleted. Best effort: the record of a node that no
 /// longer exists is never served, and the next write drops it anyway.
 pub fn forget(app: &crate::App, id: i64) {
     if let Err(e) = app.db.drop_node_record(PREFIX, id) {
         warn!("dropping the asset record of deleted node {id} failed: {e:#}");
+    }
+    if let Err(e) = app.db.drop_node_record(SERVICE_META_PREFIX, id) {
+        warn!("dropping the service metadata of deleted node {id} failed: {e:#}");
     }
     crate::recovery::forget(app, id);
 }

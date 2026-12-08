@@ -47,6 +47,10 @@ mod network;
 mod verdict;
 // Enhanced fork: scheduled reports and sustained-anomaly alerts.
 mod inspect;
+// Enhanced fork (Phase 11): 暴露面监控 (custom/EXPOSURE.md).
+mod exposure;
+// Enhanced fork (Phase 11): the custom Linux agent edition's relay.
+mod custom_agent;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -666,6 +670,8 @@ async fn run() -> Result<()> {
     tokio::spawn(finance::run(app.clone()));
     // Enhanced fork: inspection reports and alerts, all off until switched on.
     tokio::spawn(inspect::run(app.clone()));
+    // Enhanced fork (Phase 11): 暴露面监控's notices and pruning.
+    tokio::spawn(exposure::run(app.clone()));
     tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
@@ -761,6 +767,8 @@ fn router(app: Shared) -> Router {
         // Enhanced fork: asset records, admin only.
         .route("/api/assets", get(assets::list))
         .route("/api/assets/{id}", get(assets::one).put(assets::save))
+        // Enhanced fork (Phase 11): structured service metadata.
+        .route("/api/assets/{id}/services", get(assets::services_meta).put(assets::save_services_meta))
         .route("/api/assets/config", get(finance::get_config).put(finance::put_config))
         .route("/api/assets/rates/refresh", post(finance::refresh))
         .route("/api/assets/payments", get(recovery::received))
@@ -777,6 +785,12 @@ fn router(app: Shared) -> Router {
         .route("/api/inspect", get(inspect::overview))
         .route("/api/inspect/config", put(inspect::put_config))
         .route("/api/inspect/run", post(inspect::run_now))
+        // Enhanced fork (Phase 11): 暴露面监控, admin-only.
+        .route("/api/exposure", get(exposure::overview))
+        .route("/api/exposure/config", axum::routing::put(exposure::put_config))
+        .route("/api/exposure/history", get(exposure::history_route))
+        .route("/api/exposure/{id}", get(exposure::node))
+        .route("/api/exposure/{id}/baseline", post(exposure::baseline))
         .route("/api/inspect/reports/{id}", get(inspect::report))
         .route("/api/inspect/reports/{id}/send", post(inspect::resend))
         .fallback(frontend::serve)
@@ -810,6 +824,8 @@ fn router(app: Shared) -> Router {
                 // Enhanced fork: the Windows installer and the bundled agent.
                 .route("/install.ps1", get(windows_install::install_script))
                 .route("/agent/windows/x86_64", get(windows_install::agent_binary))
+                // Enhanced fork (Phase 11): the custom Linux edition, pinned.
+                .route("/agent/custom/{file}", get(custom_agent::relay))
                 .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
                 .with_state(app.clone()),
         )

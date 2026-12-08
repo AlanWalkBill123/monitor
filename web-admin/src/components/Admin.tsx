@@ -1,10 +1,12 @@
-import { Activity, ArrowUpCircle, Bell, ClipboardCheck, Database, Gauge, LayoutDashboard, Palette, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
+import { Activity, ArrowUpCircle, Bell, ClipboardCheck, Database, Gauge, LayoutDashboard, Palette, Radar, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, type Node, outdatedAgents } from "@/lib/api"
+import { isCustomLinux } from "@/lib/exposure"
 import { linuxNodes, outdatedWindows } from "@/lib/windows"
 import { Analysis } from "@/pages/Analysis"
 import { Assets } from "@/pages/Assets"
+import { Exposure } from "@/pages/Exposure"
 import { Inspect } from "@/pages/Inspect"
 import { Network } from "@/pages/Network"
 import { Dashboard } from "@/pages/Dashboard"
@@ -31,6 +33,8 @@ const ADMIN_SECTIONS = [
   { path: "/admin/network", label: "网络分析", icon: Activity },
   // Enhanced fork: scheduled reports and sustained-anomaly alerts.
   { path: "/admin/inspect", label: "巡检报告", icon: ClipboardCheck },
+  // Enhanced fork (Phase 11): locally observed listening ports against a baseline.
+  { path: "/admin/exposure", label: "暴露面监控", icon: Radar },
   { path: "/admin/ping", label: "延迟", icon: Radio },
   { path: "/admin/notify", label: "通知", icon: Bell },
   { path: "/admin/data", label: "数据", icon: Database },
@@ -77,7 +81,7 @@ export function Admin({
   const updates =
     !!versions?.notice
     && (behind(versions.hub, versions.hub_latest)
-      || outdatedAgents(linuxNodes(nodes), versions.agent_latest).length > 0
+      || outdatedAgents(linuxNodes(nodes).filter((n) => !isCustomLinux(n)), versions.agent_latest).length > 0
       || (!!versions.windows_agent && outdatedWindows(nodes, versions.windows_agent.version).length > 0))
   return (
     <div className="flex flex-col gap-6 md:flex-row">
@@ -114,6 +118,8 @@ export function Admin({
           <Network nodes={nodes} />
         ) : path === "/admin/inspect" ? (
           <Inspect />
+        ) : path === "/admin/exposure" ? (
+          <Exposure />
         ) : path === "/admin/ping" ? (
           <Ping nodes={nodes} />
         ) : path === "/admin/notify" ? (

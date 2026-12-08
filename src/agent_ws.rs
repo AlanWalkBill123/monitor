@@ -41,6 +41,8 @@ const REPORT_SPACING: Duration = Duration::from_millis(500);
 /// can deliver two of them together. The heartbeat rather than the next
 /// report, which `--interval` can put an hour away.
 const HELLO_SPACING: Duration = Duration::from_secs(30);
+/// Enhanced fork (Phase 11): see [`Session::admit_exposure`].
+const EXPOSURE_SPACING: Duration = Duration::from_secs(20);
 
 /// Probe results admitted per window: twice what the busiest honest node sends
 /// in one -- every probe it may run, each at the shortest interval -- since a
@@ -439,6 +441,10 @@ struct Session {
     results: Vec<(i64, i64, i64)>,
     /// The last value of each [`STICKY`] field this connection carried.
     sticky: Report,
+    /// Enhanced fork (Phase 11): the last exposure message admitted, and
+    /// whether the agent is owed a request for a full snapshot.
+    last_exposure: Option<Instant>,
+    exposure_resync: bool,
 }
 
 impl Session {
@@ -448,6 +454,12 @@ impl Session {
 
     fn admit_hello(&mut self, tick: Instant) -> bool {
         spaced(&mut self.last_hello, tick, HELLO_SPACING)
+    }
+
+    /// Enhanced fork: an agent collects every 15 minutes and sends one
+    /// snapshot per connection besides; faster is not an agent's pace.
+    fn admit_exposure(&mut self, tick: Instant) -> bool {
+        spaced(&mut self.last_exposure, tick, EXPOSURE_SPACING)
     }
 
     /// The held hello, once the spacing allows it to be written.
@@ -524,7 +536,11 @@ impl Session {
 const STICKY: [&str; 5] = ["boot_id", "iface", "mem_total", "swap_total", "disk_total"];
 
 fn capabilities_message() -> String {
-    json!({"method": "capabilities", "params": {"sticky": STICKY}}).to_string()
+    // Enhanced fork (Phase 11): `exposure` tells an agent that this hub reads
+    // its exposure messages; one that does not see it sends none.
+    json!({"method": "capabilities", "params": {"sticky": STICKY,
+        "exposure": {"v": crate::exposure::VERSION, "max_endpoints": crate::exposure::MAX_ENDPOINTS}}})
+    .to_string()
 }
 
 /// A frame with its parameters left unparsed until the method says what they
@@ -685,6 +701,10 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                             }
                             Ok(None) => {}
                             Err(e) => session.complain(node_id, format_args!("unusable message: {e:#}")),
+                        }
+                        // Enhanced fork (Phase 11): the agent rate-limits these itself.
+                        if std::mem::take(&mut session.exposure_resync) {
+                            socket.send(Message::Text(crate::exposure::resync_message().into())).await?;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break Ok(()),
@@ -857,6 +877,17 @@ fn dispatch(
                 session.results.push((task_id, arrival.at.timestamp(), latency));
             }
         }
+        // Enhanced fork (Phase 11): 暴露面监控. Validated, ordered and bound to
+        // this node in `exposure::receive`; never more than one a spacing.
+        "exposure.snapshot" | "exposure.fresh" if !session.admit_exposure(arrival.tick) => {
+            session.complain(node_id, "an exposure message came too soon after the last and was dropped")
+        }
+        "exposure.snapshot" | "exposure.fresh" => {
+            let full = rpc.method == "exposure.snapshot";
+            if blocking(|| crate::exposure::receive(app, node_id, params, full, arrival.at.timestamp()))? {
+                session.exposure_resync = true;
+            }
+        }
         // Quoted, so that a method name holding a line break cannot forge a
         // log line.
         other => debug!("node {node_id} sent unknown method {other:?}"),
@@ -867,6 +898,9 @@ fn dispatch(
 /// Stores a hello's facts and returns the address a country lookup is now owed
 /// for, if any.
 fn save_facts(app: &App, node_id: i64, ip: &str, facts: &serde_json::Value) -> Result<Option<String>> {
+    // Enhanced fork (Phase 11): whether the agent collects exposure, as its
+    // own administrator set it. Stored apart from the node's public columns.
+    crate::exposure::hello(app, node_id, facts);
     let field = |k: &str| facts.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let source = country_source(ip, field("ipv4"), field("ipv6")).map_or_else(String::new, |a| a.to_string());
     Ok(app.db.save_facts(node_id, facts, ip, &source)?.then_some(source))

@@ -30,7 +30,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,3 +65,35 @@ jobs:
           curl -fsSL -o agent https://github.com/monitor-probe/agent/releases/latest/download/monitor-agent-x86_64-unknown-linux-musl
           chmod +x agent
       - run: scripts/e2e.sh target/debug/monitor-hub ./agent
+
+      # Enhanced fork (Phase 11): 暴露面监控 end to end against the custom
+      # agent edition, built with throwaway test keys from the agent branch of
+      # the same name (else custom), and the official agent beside it.
+      - id: agentref
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/AlanWalkBill123/agent "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=custom" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AlanWalkBill123/agent
+          ref: ${{ steps.agentref.outputs.ref }}
+          path: agent-src
+          persist-credentials: false
+      - name: Exposure end to end
+        run: |
+          if ! grep -q '^custom-linux = ' agent-src/Cargo.toml; then
+            echo "::notice::the agent at ${{ steps.agentref.outputs.ref }} has no custom Linux edition; skipped"
+            exit 0
+          fi
+          (cd agent-src && MONITOR_TEST_RELEASE_KEYS=$(printf '%064x' 1) cargo build --release --locked --features test-keys)
+          mkdir -p exposure-out
+          scripts/custom-exposure-e2e.sh target/debug/monitor-hub agent-src/target/release/monitor-agent ./agent exposure-out
+          {
+            echo '### Exposure notice the webhook received'
+            echo '```'
+            cat exposure-out/webhook-notice.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

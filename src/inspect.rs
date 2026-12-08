@@ -43,7 +43,7 @@ const MESSAGE_BYTES: usize = 1_900;
 /// administrator's text template.
 const TELEGRAM_UNITS: usize = 3_800;
 /// The one automatic retry of a delivery that failed for certain.
-const RETRY_AFTER: i64 = 900;
+pub(crate) const RETRY_AFTER: i64 = 900;
 /// Pending retries kept at most; beyond it the oldest is dropped.
 const MAX_RETRIES: usize = 50;
 /// Scheduled builds of one report on one day, 15 minutes apart.
@@ -142,13 +142,26 @@ pub struct Routes {
     pub weekly: Vec<String>,
     pub alerts: Vec<String>,
     pub recovery: Vec<String>,
+    /// Enhanced fork (Phase 11): 暴露面监控's change notices.
+    #[serde(default = "every_channel")]
+    pub exposure: Vec<String>,
+}
+
+fn every_channel() -> Vec<String> {
+    CHANNELS.map(String::from).to_vec()
 }
 
 impl Default for Routes {
     /// Every channel, as the existing notifications use.
     fn default() -> Self {
         let all: Vec<String> = CHANNELS.map(String::from).to_vec();
-        Routes { daily: all.clone(), weekly: all.clone(), alerts: all.clone(), recovery: all }
+        Routes {
+            daily: all.clone(),
+            weekly: all.clone(),
+            alerts: all.clone(),
+            recovery: all.clone(),
+            exposure: all,
+        }
     }
 }
 
@@ -158,6 +171,7 @@ impl Routes {
             "daily" => &self.daily,
             "weekly" => &self.weekly,
             "recovery" => &self.recovery,
+            "exposure" => &self.exposure,
             _ => &self.alerts,
         }
     }
@@ -392,7 +406,7 @@ impl DeliveryRecord {
     }
 }
 
-fn status_of(d: &[DeliveryRecord]) -> &'static str {
+pub(crate) fn status_of(d: &[DeliveryRecord]) -> &'static str {
     let ok = d.iter().filter(|x| x.ok()).count();
     if d.is_empty() {
         "no_channel"
@@ -695,7 +709,7 @@ fn build_with(
 
 /// A channel's length limit.
 #[derive(Clone, Copy, Debug)]
-enum Budget {
+pub(crate) enum Budget {
     Bytes(usize),
     Utf16(usize),
 }
@@ -717,7 +731,7 @@ impl Budget {
 
 /// Telegram counts UTF-16 units up to 4096; every other channel is held to
 /// the webhook's bytes (WeCom 2048, Discord 2000 characters).
-fn budget(channel: &str) -> Budget {
+pub(crate) fn budget(channel: &str) -> Budget {
     if channel == "telegram" {
         Budget::Utf16(TELEGRAM_UNITS)
     } else {
@@ -1279,7 +1293,7 @@ fn save_retries(app: &App, list: &[Retry]) {
     }
 }
 
-fn enqueue(app: &App, more: Vec<Retry>) {
+pub(crate) fn enqueue(app: &App, more: Vec<Retry>) {
     if more.is_empty() {
         return;
     }
@@ -1294,7 +1308,7 @@ fn enqueue(app: &App, more: Vec<Retry>) {
 }
 
 /// Records a retry's outcome on the delivery record it retried.
-fn settle(records: &mut [DeliveryRecord], channel: &str, outcome: &RetryOutcome) {
+pub(crate) fn settle(records: &mut [DeliveryRecord], channel: &str, outcome: &RetryOutcome) {
     if let Some(d) = records.iter_mut().find(|d| d.id == channel && d.waiting()) {
         d.retry = Some(outcome.clone());
     }
@@ -1330,6 +1344,7 @@ async fn run_retries(app: &App, now: i64) {
             let event = match r.event.as_str() {
                 "report_daily" => "report_daily",
                 "report_weekly" => "report_weekly",
+                "exposure" => "exposure",
                 _ => "anomaly",
             };
             let note =
@@ -1359,6 +1374,11 @@ async fn run_retries(app: &App, now: i64) {
             }
         }
         for key in &r.events {
+            // Enhanced fork (Phase 11): 暴露面监控's rows have their own shape.
+            if key.starts_with(crate::exposure::LOG_PREFIX) {
+                crate::exposure::settle(app, key, &r.channel, &outcome);
+                continue;
+            }
             if let Some(mut e) = app.db.get(key).and_then(|v| serde_json::from_str::<Event>(&v).ok()) {
                 settle(&mut e.deliveries, &r.channel, &outcome);
                 e.delivery = status_of(&e.deliveries).into();
@@ -2679,6 +2699,7 @@ mod tests {
             weekly: ids(&["webhook"]),
             alerts: ids(&["telegram", "webhook"]),
             recovery: ids(&["telegram"]),
+            exposure: ids(&["webhook"]),
         };
         app.db.set(CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
         let stored = |app: &crate::App| -> Vec<Report> {

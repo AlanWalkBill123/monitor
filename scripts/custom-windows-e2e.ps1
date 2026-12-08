@@ -125,6 +125,36 @@ if ((Get-FileHash $config).Hash -ne $hash) { Fail 'the upgrade changed the confi
 WaitFor { (Node).online } 'the node after the upgrade'
 Pass 'upgrade command: no token needed, configuration kept, reconnected'
 
+# ---- Phase 11: exposure collection by the installed service (LocalService) ----
+# Off by default: the hub learns from the hello that it is supported, not on.
+$node = $id
+WaitFor { (Api "/exposure/$node").state -eq 'disabled' } 'the node reported as supported, collection off'
+$exe = Join-Path (Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'Monitor Agent') 'monitor-agent.exe'
+$tcp = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 17101); $tcp.Start()
+$tcp6 = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::IPv6Loopback, 17102); $tcp6.Start()
+$udp = [System.Net.Sockets.UdpClient]::new(17103)
+# Switched on by an Administrator on the node, the only place it can be.
+& $exe install --exposure on | Write-Host
+WaitFor { (Api "/exposure/$node").state -eq 'ok' } 'the first exposure snapshot from the service' 120
+$d = Api "/exposure/$node"
+foreach ($k in @('t|0.0.0.0|17101', 't|::1|17102', 'u|0.0.0.0|17103')) {
+    if (-not ($d.endpoints | Where-Object { $_.key -eq $k })) { Fail "the service's snapshot lacks $k" }
+}
+$svc = Get-CimInstance Win32_Service -Filter "Name='monitor-agent'"
+if ($svc.StartName -ne 'NT AUTHORITY\LocalService') { Fail "the service runs as $($svc.StartName)" }
+$privs = sc.exe qprivs monitor-agent | Out-String
+if (@($privs -split "`n" | Where-Object { $_ -match 'Se\w+Privilege' }).Count -ne 1) { Fail "privileges: $privs" }
+Write-Host "exposure: $($d.endpoints.Count) endpoints, $($d.collector.rows) rows, $($d.collector.cost_us) us, status $($d.collector.status), sources $(($d.collector.sources | ForEach-Object { $_ -join ' ' }) -join ', ')"
+($d | ConvertTo-Json -Depth 6) | Set-Content (Join-Path $env:RUNNER_TEMP 'exposure-windows.json')
+Pass "the LocalService service (SeChangeNotifyPrivilege only) reports every test endpoint: $($d.endpoints.Count) in all, $($d.collector.cost_us) us"
+$public = (Invoke-WebRequest -UseBasicParsing "$Hub/api/nodes").Content
+if ($public -match '17101|exposure') { Fail 'the public node list carries exposure data' }
+& $exe install --exposure off | Write-Host
+WaitFor { (Api "/exposure/$node").state -eq 'disabled' } 'collection off'
+if (-not ((Api "/exposure/$node").endpoints | Where-Object { $_.key -eq 't|0.0.0.0|17101' })) { Fail 'switching off dropped what was seen' }
+Pass 'switched off on the node: recorded as disabled, the last view kept, nothing read as closed'
+$tcp.Stop(); $tcp6.Stop(); $udp.Close()
+
 # The token appears nowhere it should not.
 $log = Get-Content -Raw (Join-Path $env:ProgramData 'monitor-agent\logs\agent.log')
 if ($log -match $token) { Fail 'token in the agent log' }

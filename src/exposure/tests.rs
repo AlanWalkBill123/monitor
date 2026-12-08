@@ -1,0 +1,585 @@
+use super::*;
+
+const T0: i64 = 1_800_000_000;
+const D: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn ep(p: &str, a: &str, port: u16) -> Endpoint {
+    Endpoint { p: p.into(), a: a.into(), port, n: 1, eph: false }
+}
+
+fn digest(n: u64) -> String {
+    format!("{n:064x}")
+}
+
+/// A collection as `parse` would return it.
+fn obs(run: &str, seq: u64, at: i64, status: &str, endpoints: Vec<Endpoint>) -> Obs {
+    Obs {
+        full: true,
+        run: run.into(),
+        seq,
+        at,
+        status: status.into(),
+        reason: String::new(),
+        scope: "net:[1]".into(),
+        check: "ok".into(),
+        sources: vec![("tcp".into(), "ok".into())],
+        truncated: status == "partial",
+        rows: 1,
+        eph: (32768, 60999),
+        cost_us: 1,
+        // The digest follows the content, as the agent's does.
+        digest: digest(
+            endpoints.iter().map(|e| u64::from(e.port)).sum::<u64>() * 1000 + endpoints.len() as u64,
+        ),
+        endpoints,
+    }
+}
+
+fn fresh_of(o: &Obs, seq: u64, at: i64) -> Obs {
+    Obs { full: false, seq, at, endpoints: Vec::new(), ..o.clone() }
+}
+
+fn kinds(out: &Outcome) -> Vec<String> {
+    out.changes.iter().map(|c| format!("{} {}", c.kind, c.key)).collect()
+}
+
+/// A node whose first complete collection (sshd) is in.
+fn started() -> NodeState {
+    let mut st = NodeState { supported: true, enabled: true, ..Default::default() };
+    let out = apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "0.0.0.0", 22)]), 1, T0);
+    assert_eq!(kinds(&out), [String::from("initial ")]);
+    st
+}
+
+// ---- parsing: every agent message is untrusted ----
+
+fn wire(endpoints: Value) -> Value {
+    json!({"v": 1, "run": "0123456789abcdef", "seq": 1, "at": T0, "status": "ok", "reason": "",
+           "scope": "net:[4026531840]", "check": "ok", "sources": [["tcp", "ok"], ["tcp6", "absent"]],
+           "truncated": false, "rows": 3, "eph": [32768, 60999], "cost_us": 900, "n": 1, "digest": D,
+           "endpoints": endpoints})
+}
+
+#[test]
+fn a_well_formed_snapshot_parses_into_canonical_endpoints() {
+    let o = parse(
+        &wire(json!([
+            ["t", "0.0.0.0", 22, 1, 0],
+            ["u", "::FFFF:10.0.0.1", 40000, 2, 1],
+            ["t", "fd00::1", 8443, 1, 0]
+        ]))
+        .to_string(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(o.endpoints[0].key(), "t|0.0.0.0|22");
+    assert_eq!(o.endpoints[1].a, "::ffff:10.0.0.1", "addresses are re-printed, never kept as sent");
+    assert!(o.endpoints[1].eph, "the hub applies the declared range itself");
+    assert!(!o.endpoints[2].eph);
+}
+
+#[test]
+fn malformed_hostile_or_oversized_messages_are_refused() {
+    let base = wire(json!([["t", "0.0.0.0", 22, 1, 0]]));
+    let with = |k: &str, v: Value| {
+        let mut w = base.clone();
+        w[k] = v;
+        parse(&w.to_string(), true)
+    };
+    assert!(with("v", json!(2)).is_err());
+    assert!(with("run", json!("")).is_err());
+    assert!(with("run", json!("a\nb")).is_err());
+    assert!(with("run", json!("x".repeat(40))).is_err());
+    assert!(with("seq", json!(0)).is_err());
+    assert!(with("seq", json!(-1)).is_err());
+    assert!(with("status", json!("closed")).is_err(), "no status the hub does not know");
+    assert!(with("digest", json!("zz")).is_err());
+    assert!(with("reason", json!("x".repeat(301))).is_err());
+    assert!(with("reason", json!("bell\u{7}")).is_err());
+    assert!(with("scope", json!("<script>")).is_ok(), "printable text is data, escaped where shown");
+    assert!(with("sources", json!([["tcp", "ok"], ["proc", "ok"]])).is_err());
+    assert!(with("check", json!("maybe")).is_err());
+    assert!(with("eph", json!([60999, 32768])).is_err());
+    for bad in [
+        json!([["x", "0.0.0.0", 22, 1, 0]]),
+        json!([["t", "0.0.0.0", 0, 1, 0]]),
+        json!([["t", "0.0.0.0", 65536, 1, 0]]),
+        json!([["t", "999.0.0.1", 22, 1, 0]]),
+        json!([["t", "host.example", 22, 1, 0]]),
+        json!([["t", "0.0.0.0", 22, 0, 0]]),
+        json!([["t", "0.0.0.0", 22, 1, 7]]),
+        json!([["t", "0.0.0.0", 22, 1, 0], ["t", "0.0.0.0", 22, 1, 0]]),
+        json!([["t", "0.0.0.0", 22]]),
+        json!("not a list"),
+    ] {
+        assert!(with("endpoints", bad.clone()).is_err(), "{bad}");
+    }
+    let many: Vec<Value> = (1..=1025).map(|p| json!(["t", "0.0.0.0", p, 1, 0])).collect();
+    assert!(with("endpoints", json!(many)).is_err(), "more than 1,024 endpoints");
+    assert!(parse(&"x".repeat(80 * 1024), true).is_err(), "oversized before parsing");
+    assert!(parse("{", true).is_err());
+    let mut fresh = base.clone();
+    assert!(parse(&fresh.to_string(), false).is_err(), "a fresh message carries no endpoints");
+    fresh.as_object_mut().unwrap().remove("endpoints");
+    assert!(parse(&fresh.to_string(), false).is_ok());
+    assert!(parse(&fresh.to_string(), true).is_err(), "a snapshot without endpoints");
+}
+
+#[test]
+fn a_maximal_snapshot_is_accepted_and_within_the_frame() {
+    let list: Vec<Value> = (1..=1024)
+        .map(|p| json!(["u", format!("fdff:ffff:ffff:ffff:ffff:ffff:ffff:{p:x}"), 65535 - p, 65535, 1]))
+        .collect();
+    let text = wire(json!(list)).to_string();
+    assert!(text.len() < 64 * 1024, "{} bytes", text.len());
+    assert_eq!(parse(&text, true).unwrap().endpoints.len(), 1024);
+}
+
+// ---- confirmation ----
+
+#[test]
+fn the_first_complete_collection_is_the_baseline_to_review_and_notifies_nothing() {
+    let mut st = NodeState::default();
+    let first = vec![ep("t", "0.0.0.0", 22), ep("t", "127.0.0.1", 5432), ep("u", "0.0.0.0", 53)];
+    // A partial first collection establishes nothing.
+    let out = apply(&mut st, obs("r1", 1, T0, "partial", first.clone()), 1, T0);
+    assert!(out.changes.is_empty() && !st.initialized);
+    let out = apply(&mut st, obs("r1", 2, T0 + 900, "ok", first), 1, T0 + 900);
+    assert_eq!(out.changes.len(), 1);
+    assert_eq!(out.changes[0].kind, "initial");
+    assert_eq!(st.baseline.len(), 3);
+    assert!(!st.reviewed);
+    assert!(st.baseline.values().all(|b| b.by == "initial"));
+    let mut c = out.changes[0].clone();
+    decide(&mut c, &Config { enabled: true, ..Config::default() }, &mut BTreeMap::new());
+    assert_eq!(c.delivery, "record");
+}
+
+#[test]
+fn a_new_listener_is_confirmed_by_a_second_independent_collection_only() {
+    let mut st = started();
+    let now = vec![ep("t", "0.0.0.0", 22), ep("t", "0.0.0.0", 8080)];
+    let first = obs("r1", 2, T0 + 900, "ok", now.clone());
+    let out = apply(&mut st, first.clone(), 1, T0 + 900);
+    assert!(out.changes.is_empty(), "one collection is not enough");
+    assert_eq!(st.pending["t|0.0.0.0|8080"].streak, 1);
+    // The same message again, as a reconnect or a replay sends it.
+    let out = apply(&mut st, first.clone(), 1, T0 + 960);
+    assert!(out.changes.is_empty() && !out.counted);
+    assert_eq!(out.ignored, Some("already received"));
+    // A new collection only a minute later is not independent.
+    let out = apply(&mut st, obs("r1", 3, T0 + 960, "ok", now.clone()), 1, T0 + 960);
+    assert!(out.changes.is_empty() && !out.counted);
+    let out = apply(&mut st, obs("r1", 4, T0 + 1800, "ok", now), 1, T0 + 1800);
+    assert_eq!(kinds(&out), ["new t|0.0.0.0|8080"]);
+    assert!(out.counted);
+    assert!(!out.changes[0].expected);
+}
+
+#[test]
+fn an_unchanged_collection_confirmed_by_fresh_counts_and_an_unknown_digest_asks_for_a_snapshot() {
+    let mut st = started();
+    let snap = obs("r1", 2, T0 + 900, "ok", vec![ep("t", "0.0.0.0", 22), ep("t", "0.0.0.0", 443)]);
+    apply(&mut st, snap.clone(), 1, T0 + 900);
+    let out = apply(&mut st, fresh_of(&snap, 3, T0 + 1800), 1, T0 + 1800);
+    assert_eq!(kinds(&out), ["new t|0.0.0.0|443"], "a fresh message is a collection of its own");
+    let mut other = fresh_of(&snap, 4, T0 + 2700);
+    other.digest = digest(99);
+    let out = apply(&mut st, other, 1, T0 + 2700);
+    assert!(out.resync && !out.counted && out.changes.is_empty());
+    assert_eq!(st.seq, 3, "nothing of it was taken");
+}
+
+#[test]
+fn stale_reordered_or_implausibly_timed_messages_never_overwrite_newer_state() {
+    let mut st = started();
+    apply(&mut st, obs("r1", 5, T0 + 900, "ok", vec![ep("t", "0.0.0.0", 22)]), 1, T0 + 900);
+    let out = apply(&mut st, obs("r1", 4, T0 + 600, "ok", vec![]), 1, T0 + 1000);
+    assert_eq!(out.ignored, Some("older than the collection held"));
+    assert_eq!(st.endpoints.len(), 1);
+    let out = apply(&mut st, obs("r2", 1, T0 + 100, "ok", vec![]), 1, T0 + 1000);
+    assert!(out.ignored.is_some(), "a 'restarted' run older than what is held");
+    let out = apply(&mut st, obs("r1", 6, T0 + 900 + 4_000, "ok", vec![]), 1, T0 + 1000);
+    assert!(out.ignored.is_some(), "from the future");
+    let out = apply(&mut st, obs("r1", 6, T0 - 4_000, "ok", vec![]), 1, T0 + 1000);
+    assert!(out.ignored.is_some(), "held back for over an hour");
+    // A restarted agent starts at seq 1 with a new run id, and is taken.
+    let out = apply(&mut st, obs("r2", 1, T0 + 1800, "ok", vec![ep("t", "0.0.0.0", 22)]), 1, T0 + 1800);
+    assert!(out.ignored.is_none() && out.counted);
+}
+
+#[test]
+fn only_complete_collections_establish_a_disappearance() {
+    let mut st = started();
+    let mut at = T0;
+    let mut seq = 1;
+    let mut next = |st: &mut NodeState, status: &str, list: Vec<Endpoint>| {
+        at += 900;
+        seq += 1;
+        apply(st, obs("r1", seq, at, status, list), 1, at)
+    };
+    for status in ["partial", "failed", "denied", "unsupported", "scope_unknown", "partial", "failed"] {
+        let out = next(&mut st, status, vec![]);
+        assert!(out.changes.is_empty(), "{status} must not close anything");
+        assert!(st.confirmed.contains_key("t|0.0.0.0|22"));
+    }
+    let out = next(&mut st, "ok", vec![]);
+    assert!(out.changes.is_empty(), "one complete collection is not enough");
+    assert_eq!(st.missing["t|0.0.0.0|22"], 1);
+    // Seen again: the absence streak starts over.
+    next(&mut st, "ok", vec![ep("t", "0.0.0.0", 22)]);
+    assert!(st.missing.is_empty());
+    next(&mut st, "ok", vec![]);
+    let out = next(&mut st, "ok", vec![]);
+    assert_eq!(kinds(&out), ["gone t|0.0.0.0|22"]);
+    assert!(out.changes[0].expected, "it was in the initial baseline");
+    assert!(st.baseline.contains_key("t|0.0.0.0|22"), "a disappearance never edits the baseline");
+}
+
+#[test]
+fn a_partial_collection_confirms_presence_but_not_absence() {
+    let mut st = started();
+    apply(&mut st, obs("r1", 2, T0 + 900, "partial", vec![ep("t", "0.0.0.0", 9000)]), 1, T0 + 900);
+    let out =
+        apply(&mut st, obs("r1", 3, T0 + 1800, "partial", vec![ep("t", "0.0.0.0", 9000)]), 1, T0 + 1800);
+    assert_eq!(kinds(&out), ["new t|0.0.0.0|9000"], "seen twice is seen, whatever was cut");
+    assert!(st.confirmed.contains_key("t|0.0.0.0|22"), "sshd, not listed by either partial, is not gone");
+    assert!(st.missing.is_empty());
+}
+
+#[test]
+fn ephemeral_udp_needs_four_collections_and_brief_sockets_never_register() {
+    let mut st = started();
+    let dns = Endpoint { eph: true, ..ep("u", "0.0.0.0", 45000) };
+    let mut at = T0;
+    for seq in 2..=4 {
+        at += 900;
+        let out = apply(&mut st, obs("r1", seq, at, "ok", vec![ep("t", "0.0.0.0", 22), dns.clone()]), 1, at);
+        assert!(out.changes.is_empty(), "{seq}");
+    }
+    // A client socket that comes and goes resets.
+    at += 900;
+    apply(&mut st, obs("r1", 5, at, "ok", vec![ep("t", "0.0.0.0", 22)]), 1, at);
+    assert!(!st.pending.contains_key(&dns.key()));
+    for seq in 6..=9 {
+        at += 900;
+        let out = apply(&mut st, obs("r1", seq, at, "ok", vec![ep("t", "0.0.0.0", 22), dns.clone()]), 1, at);
+        if seq == 9 {
+            assert_eq!(kinds(&out), ["new u|0.0.0.0|45000"]);
+            assert!(out.changes[0].eph);
+        } else {
+            assert!(out.changes.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_port_moving_from_loopback_to_every_address_is_a_broadening() {
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "127.0.0.1", 6379)]), 1, T0);
+    let wide = vec![ep("t", "0.0.0.0", 6379)];
+    apply(&mut st, obs("r1", 2, T0 + 900, "ok", wide.clone()), 1, T0 + 900);
+    let out = apply(&mut st, obs("r1", 3, T0 + 1800, "ok", wide), 1, T0 + 1800);
+    let k = kinds(&out);
+    assert!(k.contains(&"broadened t|0.0.0.0|6379".to_string()), "{k:?}");
+    assert!(k.contains(&"gone t|127.0.0.1|6379".to_string()), "{k:?}");
+    let b = out.changes.iter().find(|c| c.kind == "broadened").unwrap();
+    assert_eq!(b.before, ["127.0.0.1"]);
+    // The other way is a change of binding, not a broadening.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "0.0.0.0", 8080)]), 1, T0);
+    let narrow = vec![ep("t", "10.0.0.5", 8080)];
+    apply(&mut st, obs("r1", 2, T0 + 900, "ok", narrow.clone()), 1, T0 + 900);
+    let out = apply(&mut st, obs("r1", 3, T0 + 1800, "ok", narrow), 1, T0 + 1800);
+    assert!(kinds(&out).contains(&"rebound t|10.0.0.5|8080".to_string()));
+}
+
+#[test]
+fn a_namespace_change_restarts_tracking_without_a_flood() {
+    let mut st = started();
+    let mut other = obs("r1", 2, T0 + 900, "ok", vec![ep("t", "0.0.0.0", 80), ep("t", "0.0.0.0", 443)]);
+    other.scope = "net:[2]".into();
+    let out = apply(&mut st, other.clone(), 1, T0 + 900);
+    assert_eq!(out.changes.len(), 2, "{:?}", kinds(&out));
+    assert_eq!(out.changes[0].kind, "scope_changed");
+    assert_eq!(out.changes[1].kind, "initial", "the first complete collection of the new namespace");
+    assert!(out.changes[1].detail.contains("baseline is kept"));
+    other.seq = 3;
+    other.at = T0 + 1800;
+    let out = apply(&mut st, other, 1, T0 + 1800);
+    assert!(out.changes.is_empty(), "nothing new, nothing gone");
+}
+
+// ---- notification policy ----
+
+fn change(kind: &str, key: &str) -> Change {
+    let mut st = NodeState::default();
+    st.baseline.insert("t|0.0.0.0|443".into(), Expect { required: true, ..Expect::default() });
+    Change::of_key(kind, key, T0, 1, &st)
+}
+
+#[test]
+fn the_default_policy_notifies_new_exposure_and_records_the_rest() {
+    let on = Config { enabled: true, ..Config::default() };
+    let decided = |kind: &str, key: &str, c: &Config| {
+        let mut x = change(kind, key);
+        decide(&mut x, c, &mut BTreeMap::new());
+        x.delivery
+    };
+    assert_eq!(decided("new", "t|0.0.0.0|8080", &on), "pending");
+    assert_eq!(decided("new", "u|0.0.0.0|51820", &on), "pending");
+    assert_eq!(decided("new", "t|0.0.0.0|443", &on), "record", "in the baseline");
+    assert_eq!(decided("new_loopback", "t|127.0.0.1|9000", &on), "record");
+    assert_eq!(decided("broadened", "t|0.0.0.0|6379", &on), "pending");
+    assert_eq!(decided("rebound", "t|10.0.0.5|8080", &on), "record");
+    assert_eq!(decided("gone", "t|0.0.0.0|8080", &on), "record", "disappearance is recorded only");
+    assert_eq!(decided("gone", "t|0.0.0.0|443", &on), "record", "required: notified only when chosen");
+    let required = Config { required_gone: true, ..on.clone() };
+    assert_eq!(decided("gone", "t|0.0.0.0|443", &required), "pending");
+    assert_eq!(decided("gone", "t|0.0.0.0|8080", &required), "record");
+    assert_eq!(
+        decided("new", "t|0.0.0.0|8080", &Config::default()),
+        "off",
+        "notifications are off by default"
+    );
+    let quiet = Config { new_udp: false, ..on.clone() };
+    assert_eq!(decided("new", "u|0.0.0.0|51820", &quiet), "record");
+}
+
+#[test]
+fn a_repeat_within_the_cooldown_is_suppressed() {
+    let on = Config { enabled: true, ..Config::default() };
+    let mut marks = BTreeMap::new();
+    let mut a = change("new", "t|0.0.0.0|8080");
+    decide(&mut a, &on, &mut marks);
+    let mut b = change("new", "t|0.0.0.0|8080");
+    b.at += 3_600;
+    decide(&mut b, &on, &mut marks);
+    assert_eq!((a.delivery.as_str(), b.delivery.as_str()), ("pending", "suppressed"));
+    let mut c = change("new", "t|0.0.0.0|8080");
+    c.at += 25 * 3_600;
+    decide(&mut c, &on, &mut marks);
+    assert_eq!(c.delivery, "pending");
+}
+
+#[test]
+fn the_message_says_local_listening_and_fits_each_channel() {
+    let app = crate::App::for_test(crate::db::Db::open(":memory:").unwrap());
+    let changes: Vec<(String, Change)> =
+        (0..300).map(|i| (format!("k{i}"), change("new", &format!("t|0.0.0.0|{}", 1000 + i)))).collect();
+    let names = BTreeMap::from([(1, "节点<a>".to_string())]);
+    let tg = note_for(&app, &changes, &names, budget("telegram"));
+    let wh = note_for(&app, &changes, &names, budget("webhook"));
+    assert!(tg.message.encode_utf16().count() <= 3_800);
+    assert!(wh.message.len() <= 1_900);
+    assert!(wh.message.contains("另有"), "cut with a pointer to the panel");
+    assert!(tg.message.contains("节点<a>"), "plain text: names are sent as they are");
+    assert!(tg.message.contains("新监听 TCP 0.0.0.0:1000（所有地址）"));
+    let one = note_for(&app, &changes[..1], &names, budget("webhook"));
+    assert!(one.message.contains("不代表公网可达"));
+    assert!(!one.message.contains("公网开放"));
+    assert_eq!(one.event, "exposure");
+}
+
+// ---- the baseline ----
+
+#[test]
+fn the_baseline_changes_only_by_an_administrators_edit() {
+    let mut st = started();
+    let edit = BaselineEdit {
+        add: vec!["t|0.0.0.0|443".into(), "u|::|51820".into()],
+        required: BTreeMap::from([("t|0.0.0.0|22".into(), true)]),
+        notes: BTreeMap::from([("t|0.0.0.0|443".into(), "nginx".into())]),
+        reviewed: Some(true),
+        ..Default::default()
+    };
+    let out = edit_baseline(&mut st, &edit, 1, T0).unwrap();
+    assert_eq!(out.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["accepted", "accepted", "required"]);
+    assert!(out.iter().all(|c| c.delivery == "record"));
+    assert!(st.reviewed);
+    assert_eq!(st.baseline["t|0.0.0.0|443"].note, "nginx");
+    assert!(st.baseline["t|0.0.0.0|22"].required);
+    let bad = |e: BaselineEdit| edit_baseline(&mut st.clone(), &e, 1, T0).is_err();
+    assert!(bad(BaselineEdit { add: vec!["t|0.0.0.0|0".into()], ..Default::default() }));
+    assert!(bad(BaselineEdit { add: vec!["x|0.0.0.0|22".into()], ..Default::default() }));
+    assert!(bad(BaselineEdit { add: vec!["t|host|22".into()], ..Default::default() }));
+    assert!(bad(BaselineEdit {
+        required: BTreeMap::from([("t|0.0.0.0|9".into(), true)]),
+        ..Default::default()
+    }));
+    assert!(bad(BaselineEdit {
+        notes: BTreeMap::from([("t|0.0.0.0|443".into(), "x\u{1}".into())]),
+        ..Default::default()
+    }));
+    let out = edit_baseline(
+        &mut st,
+        &BaselineEdit { remove: vec!["t|0.0.0.0|443".into()], ..Default::default() },
+        1,
+        T0,
+    )
+    .unwrap();
+    assert_eq!(out[0].kind, "removed");
+}
+
+#[test]
+fn addresses_are_classed_by_where_they_can_be_reached_from() {
+    for (a, c) in [
+        ("0.0.0.0", "wildcard"),
+        ("::", "wildcard"),
+        ("127.0.0.53", "loopback"),
+        ("::1", "loopback"),
+        ("10.1.2.3", "private"),
+        ("192.168.1.1", "private"),
+        ("100.90.0.1", "overlay"),
+        ("169.254.1.1", "link_local"),
+        ("fe80::1", "link_local"),
+        ("fd77::1", "private"),
+        ("8.8.8.8", "public"),
+        ("2001:db8::1", "public"),
+        ("224.0.0.251", "other"),
+    ] {
+        assert_eq!(class(a.parse().unwrap()), c, "{a}");
+    }
+    assert!(
+        rank("wildcard") > rank("public")
+            && rank("public") > rank("private")
+            && rank("private") > rank("loopback")
+    );
+}
+
+#[test]
+fn the_panel_state_never_reads_unknown_as_closed() {
+    let mut st = NodeState::default();
+    assert_eq!(state_of(&st, true, T0), "unsupported");
+    st.supported = true;
+    assert_eq!(state_of(&st, true, T0), "disabled");
+    st.enabled = true;
+    assert_eq!(state_of(&st, true, T0), "waiting");
+    assert_eq!(state_of(&st, false, T0), "offline");
+    st.received = T0;
+    st.at = T0;
+    st.status = "ok".into();
+    assert_eq!(state_of(&st, true, T0 + 60), "ok");
+    assert_eq!(state_of(&st, true, T0 + STALE_AFTER + 1), "stale");
+    st.status = "scope_unknown".into();
+    assert_eq!(state_of(&st, true, T0 + 60), "scope_unknown");
+}
+
+// ---- through the hub: storage, the session, the public frame ----
+
+fn hub() -> (crate::App, i64) {
+    let app = crate::App::for_test(crate::db::Db::open(":memory:").unwrap());
+    let id = app
+        .db
+        .create_node(
+            &crate::db::Node { name: "n".into(), ..Default::default() },
+            &crate::auth::random_token(),
+        )
+        .unwrap();
+    (app, id)
+}
+
+fn snapshot_text(seq: u64, at: i64, ports: &[u16]) -> String {
+    let list: Vec<Value> = ports.iter().map(|p| json!(["t", "0.0.0.0", p, 1, 0])).collect();
+    let mut w = wire(json!(list));
+    w["seq"] = json!(seq);
+    w["at"] = json!(at);
+    w["digest"] = json!(digest(ports.iter().map(|p| u64::from(*p)).sum()));
+    w.to_string()
+}
+
+#[test]
+fn snapshots_are_stored_per_node_and_changes_are_recorded() {
+    let (app, id) = hub();
+    hello(&app, id, &json!({"features": ["exposure.v1"], "exposure": "on", "edition": "custom-linux"}));
+    let now = Utc::now().timestamp();
+    assert!(!receive(&app, id, &snapshot_text(1, now - 1800, &[22]), true, now).unwrap());
+    receive(&app, id, &snapshot_text(2, now - 900, &[22, 8080]), true, now).unwrap();
+    receive(&app, id, &snapshot_text(3, now, &[22, 8080]), true, now).unwrap();
+    let st = load(app.db.get(&format!("{NODE_PREFIX}{id}")).as_ref());
+    assert_eq!(st.edition, "custom-linux");
+    assert!(st.confirmed.contains_key("t|0.0.0.0|8080"));
+    let h = history(&app, Some(id), 10).unwrap();
+    let kinds: Vec<&str> = h.iter().map(|v| v["change"]["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["new", "initial"], "newest first");
+    // Notifications are off by default: nothing waits to be sent.
+    assert_eq!(app.db.get(OUTBOX_KEY), None);
+    // A fresh message whose digest the hub does not hold asks for a resync.
+    let mut fresh: Value = serde_json::from_str(&snapshot_text(4, now, &[1])).unwrap();
+    fresh.as_object_mut().unwrap().remove("endpoints");
+    assert!(receive(&app, id, &fresh.to_string(), false, now + 1).unwrap());
+    assert!(receive(&app, id, "{\"v\":1}", true, now).is_err());
+}
+
+#[test]
+fn an_enabled_policy_queues_a_notice_once() {
+    let (app, id) = hub();
+    app.db
+        .set(CONFIG_KEY, &serde_json::to_string(&Config { enabled: true, ..Config::default() }).unwrap())
+        .unwrap();
+    hello(&app, id, &json!({"features": ["exposure.v1"], "exposure": "on"}));
+    let now = Utc::now().timestamp();
+    receive(&app, id, &snapshot_text(1, now - 1800, &[22]), true, now).unwrap();
+    receive(&app, id, &snapshot_text(2, now - 900, &[22, 8080]), true, now).unwrap();
+    receive(&app, id, &snapshot_text(3, now, &[22, 8080]), true, now).unwrap();
+    let outbox: Vec<String> = serde_json::from_str(&app.db.get(OUTBOX_KEY).unwrap()).unwrap();
+    assert_eq!(outbox.len(), 1);
+    // Replayed, the confirming message changes nothing.
+    receive(&app, id, &snapshot_text(3, now, &[22, 8080]), true, now).unwrap();
+    let outbox: Vec<String> = serde_json::from_str(&app.db.get(OUTBOX_KEY).unwrap()).unwrap();
+    assert_eq!(outbox.len(), 1);
+}
+
+#[test]
+fn switching_collection_off_is_recorded_and_closes_nothing() {
+    let (app, id) = hub();
+    hello(&app, id, &json!({"features": ["exposure.v1"], "exposure": "on"}));
+    let now = Utc::now().timestamp();
+    receive(&app, id, &snapshot_text(1, now - 900, &[22, 443]), true, now).unwrap();
+    hello(&app, id, &json!({"features": ["exposure.v1"], "exposure": "off"}));
+    let st = load(app.db.get(&format!("{NODE_PREFIX}{id}")).as_ref());
+    assert_eq!(state_of(&st, true, now), "disabled");
+    assert_eq!(st.confirmed.len(), 2, "what was seen is kept");
+    let h = history(&app, Some(id), 10).unwrap();
+    assert_eq!(h[0]["change"]["kind"], "disabled");
+    // An old agent's hello: unsupported, never "no ports".
+    let (app2, id2) = hub();
+    hello(&app2, id2, &json!({"hostname": "old", "agent_version": "1.3.0"}));
+    let st = load(app2.db.get(&format!("{NODE_PREFIX}{id2}")).as_ref());
+    assert_eq!(state_of(&st, true, now), "unsupported");
+}
+
+#[test]
+fn a_deleted_node_leaves_no_exposure_rows_behind() {
+    let (app, id) = hub();
+    hello(&app, id, &json!({"features": ["exposure.v1"], "exposure": "on"}));
+    let now = Utc::now().timestamp();
+    receive(&app, id, &snapshot_text(1, now, &[22]), true, now).unwrap();
+    assert!(app.db.delete_node(id).unwrap());
+    prune(&app);
+    assert!(app.db.prefixed(LOG_PREFIX).unwrap().is_empty());
+    assert!(app.db.prefixed(NODE_PREFIX).unwrap().is_empty());
+}
+
+#[test]
+fn history_is_bounded_by_age_and_count() {
+    let (app, id) = hub();
+    let old = Utc::now().timestamp() - 91 * 86_400;
+    record(
+        &app,
+        &[Change { at: old, node: id, kind: "new".into(), delivery: "record".into(), ..Change::default() }],
+    )
+    .unwrap();
+    let recent: Vec<Change> = (0..5)
+        .map(|i| Change {
+            at: Utc::now().timestamp() - i,
+            node: id,
+            kind: "new".into(),
+            delivery: "record".into(),
+            ..Change::default()
+        })
+        .collect();
+    record(&app, &recent).unwrap();
+    prune(&app);
+    assert_eq!(app.db.prefixed(LOG_PREFIX).unwrap().len(), 5, "past 90 days is dropped");
+}
