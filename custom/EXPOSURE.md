@@ -128,7 +128,7 @@ All in the existing `setting` table; `SCHEMA_VERSION` stays 15.
 
 | Key | Holds | Size |
 |---|---|---|
-| `exposure:node:<id>` | hello facts, the last view (≤ 1,024 endpoints), confirmation state, baseline (≤ 1,024), cooldown marks | ~3–6 kB for 20–50 endpoints; ≤ ~250 kB at every limit |
+| `exposure:node:<id>` | hello facts, the last view (≤ 1,024 endpoints), confirmation state, baseline (≤ 1,024), cooldown marks | 1–3 kB for 10–20 endpoints (measured); 304 kB at every limit (1,024 long IPv6 endpoints, all confirmed and in the baseline) |
 | `exposure:log:<ts>-<node>-<n>` | one change, with its delivery records | ~0.3 kB, ~0.6 kB when sent |
 | `exposure_config` | notice settings | < 0.2 kB |
 | `exposure_outbox` | change keys awaiting a notice | ≤ 500 keys, usually empty |
@@ -178,9 +178,16 @@ upgrade command, which would replace them with the official agent.
 
 ## Measurements
 
-See the Phase 11 review report. In short: a collection costs 1–10 ms on a
-typical host and grows with all TCP sockets, not only listeners; the wire
-cost is one ~0.5 kB `fresh` every 15 minutes per node when nothing changes.
+Measured in Phase 11 (review report for details):
+
+- Agent: one collection costs 1–3 ms with up to 1,000 listeners and ~60 ms
+  with 20,000 established connections besides (it reads every TCP row);
+  peak RSS of a collection 1.2–2.4 MB under the unit's 64 MB cap; the
+  running agent with collection on holds ~0.26 MB more than without.
+- Wire: a snapshot of 20 endpoints is under 1 kB, of 1,024 IPv4 endpoints
+  27 kB, of 1,024 long IPv6 endpoints 58 kB; when nothing changes, one
+  ~0.45 kB `fresh` every 15 minutes (~43 kB a day per node).
+- Hub: a maximal snapshot is parsed, applied and stored in 5–8 ms.
 
 ## Limits
 

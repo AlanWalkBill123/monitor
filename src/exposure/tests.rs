@@ -599,3 +599,34 @@ fn inspect_config_stays_readable_by_custom7_and_old_exposure_config_reads_with_d
     assert_eq!(c.channels, ["telegram", "webhook"]);
     assert!(Config { channels: vec!["sms".into()], ..Config::default() }.check().is_err());
 }
+
+/// Measurement, not a check: what a maximal snapshot costs the hub.
+/// `cargo test --release exposure::tests::cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn cost_of_a_maximal_snapshot() {
+    let (app, id) = hub();
+    hello(&app, id, &json!({"features": ["exposure.v1"], "exposure": "on"}));
+    let now = Utc::now().timestamp();
+    let list: Vec<Value> = (1..=1024)
+        .map(|p| json!(["t", format!("fd00:ffff:ffff:ffff:ffff:ffff:ffff:{p:x}"), 20000 + p, 1, 0]))
+        .collect();
+    let mk = |seq: u64, at: i64| {
+        let mut w = wire(json!(list));
+        w["seq"] = json!(seq);
+        w["at"] = json!(at);
+        w.to_string()
+    };
+    let mut times = Vec::new();
+    for (i, at) in [now - 2700, now - 1800, now - 900, now].into_iter().enumerate() {
+        let text = mk(i as u64 + 1, at);
+        let t = std::time::Instant::now();
+        receive(&app, id, &text, true, now).unwrap();
+        times.push(t.elapsed());
+        if i == 0 {
+            println!("message {} bytes", text.len());
+        }
+    }
+    let row = app.db.get(&format!("{NODE_PREFIX}{id}")).unwrap().len();
+    println!("receive (parse + apply + store), 1,024 endpoints: {times:?}; node row {row} bytes");
+}
