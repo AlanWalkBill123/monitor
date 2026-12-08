@@ -26,22 +26,41 @@ type Config = {
   }
   retention: { daily_days: number; weekly_weeks: number; alert_days: number }
   links: boolean
+  channels: Record<Route, string[]>
+  retry: boolean
 }
+type Route = "daily" | "weekly" | "alerts" | "recovery"
 type Summary = { id: string; kind: string; trigger: string; generated_at: number; from: number; to: number; title: string; status: string; issues: number; obligations: number; took_ms: number }
-type Delivery = { channel: string; ok: boolean; attempts: number; error: string }
-type Report = Summary & { sections: { key: string; title: string; lines: string[]; issues: number; obligations: number }[]; message: string; delivery: Delivery[]; zone: string }
+type Retried = { at: number; ok: boolean; definite: boolean; error: string }
+type Delivery = { id: string; channel: string; ok: boolean; definite: boolean; attempts: number; error: string; at: number; retry_at: number | null; retry: Retried | null }
+type Report = Summary & {
+  sections: { key: string; title: string; lines: string[]; issues: number; obligations: number }[]
+  message: string; messages?: Record<string, string>; delivery: Delivery[]; zone: string
+  previous?: { at: number; status: string; delivery: Delivery[] }[]; error?: string
+}
 type Alert = { state: string; streak: number; since: number; notified: number; value: string; node: number; label: string }
-type Event = { at: number; kind: string; id: string; label: string; value: string; delivery: string }
+type Event = { at: number; kind: string; id: string; label: string; value: string; delivery: string; deliveries?: Delivery[] }
+type Pending = { due: number; channel: string; title: string; report: string | null; events: number }
 type Overview = {
   config: Config; defaults: Config; schedule: { daily_last: string | null; weekly_last: string | null; eval_last: number }
-  zone: Zone; channels: boolean; reports: Summary[]; alerts: Record<string, Alert>; log: Event[]
+  zone: Zone; channels: string[]; reports: Summary[]; alerts: Record<string, Alert>; log: Event[]; retries: Pending[]
 }
+
+const CHANNEL: Record<string, string> = { telegram: "Telegram", webhook: "Webhook（如企业微信）" }
+const ROUTES: [Route, string][] = [["daily", "每日报告"], ["weekly", "每周报告"], ["alerts", "异常告警和提醒"], ["recovery", "恢复通知"]]
+// Each channel's limit, as the hub cuts the text: Telegram counts UTF-16
+// units up to 4096, the webhook is held to 1,900 bytes for WeCom's 2,048.
+const units = (s: string) => s.length
+const bytes = (s: string) => new TextEncoder().encode(s).length
 
 const SECTION_LABEL: Record<string, string> = { status: "节点状态", resource: "资源", network: "网络", obligations: "续费与收款", finance: "费用", actions: "建议关注" }
 const STATUS: Record<string, [string, string]> = {
   sent: ["已送达", "text-emerald-600 dark:text-emerald-400 border-emerald-600/40"],
   partial: ["部分送达", "text-near border-near/40"],
   failed: ["发送失败", "text-destructive border-destructive/40"],
+  uncertain: ["结果不确定", "text-near border-near/40"],
+  retrying: ["等待重试", "text-near border-near/40"],
+  build_failed: ["生成失败", "text-destructive border-destructive/40"],
   no_channel: ["未配置渠道", "text-near border-near/40"],
   quiet: ["无异常未发送", "text-muted-foreground"],
   not_sent: ["未发送", "text-muted-foreground"],
@@ -70,6 +89,15 @@ const day = (z: Zone, ts: number) => at(z, ts, { month: "2-digit", day: "2-digit
 function StatusBadge({ s }: { s: string }) {
   const [label, tone] = STATUS[s] ?? [s, ""]
   return <Badge variant="outline" className={tone}>{label}</Badge>
+}
+
+// One channel's outcome in words: the first attempt, then the automatic retry.
+function outcome(d: Delivery, z: Zone) {
+  const first = d.ok ? "已送达" : d.definite ? `失败（${d.error || "未知原因"}）` : `结果不确定（${d.error || "没有收到答复"}，不自动重试）`
+  const again = d.retry
+    ? `；${time(z, d.retry.at)} 自动重试${d.retry.ok ? "成功" : `失败（${d.retry.error || "未知原因"}）`}`
+    : d.retry_at ? `；将在 ${time(z, d.retry_at)} 自动重试一次` : ""
+  return `${CHANNEL[d.id] ?? d.channel}：${first}${again}`
 }
 
 export function Inspect() {
@@ -144,7 +172,10 @@ export function Inspect() {
       </div>
       <p className="text-xs text-muted-foreground">
         时区：{data.zone.name || "hub 系统时区"}（当前 {offsetLabel(data.zone.offset)}，在「设置 → 时区」修改）。
-        {data.channels ? "报告和告警通过「通知」里已配置的渠道发给管理员。" : <span className="text-near">还没有配置通知渠道：报告会生成并保存，但不会发送。</span>}
+        {data.channels.length > 0
+          ? <>已配置的通知渠道：{data.channels.map((x) => CHANNEL[x] ?? x).join("、")}。{ROUTES.map(([k, l]) => `${l} → ${c.channels[k].length ? c.channels[k].map((x) => (CHANNEL[x] ?? x).replace(/（.*）/, "")).join("、") : "不发送"}`).join("；")}。</>
+          : <span className="text-near">还没有配置通知渠道：报告会生成并保存，但不会发送。</span>}
+        {ROUTES.some(([k]) => c.channels[k].some((x) => !data.channels.includes(x))) && <span className="text-near"> 有选中的渠道尚未在「通知」里配置，会被跳过。</span>}
         所有自动报告和告警默认关闭。
       </p>
 
@@ -164,6 +195,22 @@ export function Inspect() {
           </ul>
         )}
       </Card>
+
+      {data.retries.length > 0 && (
+        <Card className="gap-0 p-0">
+          <div className="border-b px-5 py-3 font-semibold">等待自动重试</div>
+          <ul className="divide-y">
+            {data.retries.map((r, i) => (
+              <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2 text-sm">
+                <span className="tnum w-28 text-muted-foreground">{time(z, r.due)}</span>
+                <Badge variant="outline">{CHANNEL[r.channel] ?? r.channel}</Badge>
+                <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                <span className="text-xs text-muted-foreground">{r.report ? "报告" : `告警 ${r.events} 项`} · 只重试一次</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       <Card className="gap-0 p-0">
         <div className="border-b px-5 py-3 font-semibold">报告历史</div>
@@ -194,7 +241,10 @@ export function Inspect() {
                 <span className="tnum w-28 text-muted-foreground">{time(z, e.at)}</span>
                 <Badge variant="outline" className={e.kind === "recovered" ? "text-emerald-600 dark:text-emerald-400" : e.kind === "closed" ? "text-muted-foreground" : "text-over"}>{EVENT[e.kind] ?? e.kind}</Badge>
                 <span className="min-w-0 flex-1 truncate">{e.label} · <span className="text-muted-foreground">{e.value}</span></span>
-                {e.delivery && <StatusBadge s={e.delivery} />}
+                {e.delivery && <span title={(e.deliveries ?? []).map((d) => outcome(d, z)).join("\n")}><StatusBadge s={e.delivery} /></span>}
+                {e.delivery !== "sent" && (e.deliveries ?? []).length > 0 && (
+                  <span className="basis-full pl-31 text-xs text-muted-foreground">{(e.deliveries ?? []).map((d) => outcome(d, z)).join("；")}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -210,7 +260,7 @@ export function Inspect() {
           actions={
             <>
               <Button variant="outline" onClick={() => run(preview.kind, false, true)} disabled={!!busy}>保存到历史</Button>
-              <Button onClick={() => run(preview.kind, true)} disabled={!!busy || !data.channels} title={data.channels ? "" : "先在「通知」里配置渠道"}><Send /> 发送测试</Button>
+              <Button onClick={() => run(preview.kind, true)} disabled={!!busy || !data.channels.length} title={data.channels.length ? `发往：${c.channels[preview.kind as Route].map((x) => CHANNEL[x] ?? x).join("、") || "无（未选渠道）"}` : "先在「通知」里配置渠道"}><Send /> 发送测试</Button>
             </>
           }
         />
@@ -222,7 +272,7 @@ export function Inspect() {
           title={`${KIND[open.kind] ?? open.kind}报告快照 · ${TRIGGER[open.trigger] ?? open.trigger}`}
           onClose={() => setOpen(null)}
           actions={
-            <Button variant="outline" disabled={!!busy || !data.channels} onClick={async () => {
+            <Button variant="outline" disabled={!!busy || !data.channels.length || open.status === "build_failed"} onClick={async () => {
               setBusy("resend")
               try {
                 const r = await api<{ report: Report }>(`/inspect/reports/${open.id}/send`, { method: "POST" })
@@ -255,22 +305,33 @@ function ReportDialog({ r, z, title, onClose, actions }: { r: Report; z: Zone; t
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
+          {r.status === "build_failed" && (
+            <p className="rounded-lg border border-destructive/40 p-3 text-destructive">报告没有生成成功（与发送无关）：{r.error || "未知原因"}</p>
+          )}
           {r.sections.map((s) => (
             <section key={s.key} className="rounded-lg border p-3">
               <h4 className="mb-1 font-medium">{s.title}{s.issues > 0 && <span className="ml-2 text-xs text-near">关注 {s.issues}</span>}</h4>
               <ul className="space-y-0.5">{s.lines.map((l, i) => <li key={i} className="whitespace-pre-wrap">{l}</li>)}</ul>
             </section>
           ))}
-          <details className="rounded-lg border p-3">
-            <summary className="cursor-pointer text-xs text-muted-foreground">通知里发送的文本（{new TextEncoder().encode(r.message).length} 字节）</summary>
-            <pre className="mt-2 text-xs whitespace-pre-wrap">{r.title}{"\n"}{r.message}</pre>
-          </details>
+          {r.status !== "build_failed" && Object.entries(r.messages ?? { webhook: r.message }).map(([id, m]) => (
+            <details key={id} className="rounded-lg border p-3">
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                {CHANNEL[id] ?? id} 收到的文本（{id === "telegram" ? `${units(m)} / 4096 字符` : `${bytes(m)} / 2048 字节`}，纯文本）
+              </summary>
+              <pre className="mt-2 text-xs whitespace-pre-wrap">{r.title}{"\n"}{m}</pre>
+            </details>
+          ))}
           {r.delivery.length > 0 && (
             <div className="space-y-1 text-xs">
-              {r.delivery.map((d, i) => (
-                <p key={i}>{d.channel}：{d.ok ? <span className="text-emerald-600 dark:text-emerald-400">已送达</span> : <span className="text-destructive">失败（{d.error || "未知原因"}）</span>}，尝试 {d.attempts} 次</p>
-              ))}
-              <p className="text-muted-foreground">「已送达」表示对方服务返回成功；Webhook 不保证恰好一次，重试可能造成重复。</p>
+              {r.delivery.map((d, i) => <p key={i}>{outcome(d, z)}，首次发送尝试 {d.attempts} 次</p>)}
+              <p className="text-muted-foreground">「已送达」表示对方服务返回成功。明确失败（被拒绝、连不上）会在 15 分钟后自动重试一次，只重试失败的渠道；超时等结果不确定的不自动重试，以免重复。</p>
+            </div>
+          )}
+          {(r.previous ?? []).length > 0 && (
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>之前的发送：</p>
+              {(r.previous ?? []).map((p, i) => <p key={i}>{time(z, p.at)} · {STATUS[p.status]?.[0] ?? p.status} · {p.delivery.map((d) => outcome(d, z)).join("；")}</p>)}
             </div>
           )}
           <p className="text-xs text-muted-foreground">详细数据：<a className="underline" href="/admin/analysis">资源分析</a> · <a className="underline" href="/admin/network">网络分析</a> · <a className="underline" href="/admin/assets">资产管理</a></p>
@@ -359,6 +420,25 @@ function SettingsDialog({ c: initial, defaults, onClose, onSaved }: { c: Config;
               {num(a.remind_hours, (n) => setA({ remind_hours: n }), "未恢复提醒（小时）", "0 为不提醒")}
             </div>
             <SwitchRow label="恢复时通知" checked={a.recovery_notice} onChange={(v) => setA({ recovery_notice: v })} />
+          </section>
+          <section className="space-y-2 rounded-lg border p-3">
+            <h3 className="text-sm font-medium">通知渠道</h3>
+            <p className="text-xs text-muted-foreground">从「通知」里已配置的渠道中选择，随时可改，不影响离线、流量、到期和收款通知。都发纯文本：Telegram 不使用 Markdown/HTML，Webhook 按原有请求体模板发送。</p>
+            <div className="grid grid-cols-[1fr_auto_auto] items-center gap-x-4 gap-y-1.5 text-sm">
+              <span />
+              {Object.values(CHANNEL).map((l) => <span key={l} className="text-xs text-muted-foreground">{l.replace(/（.*）/, "")}</span>)}
+              {ROUTES.map(([k, l]) => (
+                <div key={k} className="contents">
+                  <span>{l}</span>
+                  {Object.keys(CHANNEL).map((id) => (
+                    <input key={id} type="checkbox" aria-label={`${l} 发往 ${CHANNEL[id]}`} className="size-4 justify-self-center accent-foreground"
+                      checked={c.channels[k].includes(id)}
+                      onChange={() => setC({ ...c, channels: { ...c.channels, [k]: toggle(c.channels[k], id) } })} />
+                  ))}
+                </div>
+              ))}
+            </div>
+            <SwitchRow label="发送失败时自动重试一次" hint="仅对方明确拒绝或连不上时，15 分钟后只重试失败的渠道；超时等结果不确定的不重试。手动「重新发送」始终可用" checked={c.retry} onChange={(v) => setC({ ...c, retry: v })} />
           </section>
           <section className="space-y-2">
             <h3 className="text-sm font-medium">保留与链接</h3>
