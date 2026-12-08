@@ -128,6 +128,9 @@ Pass 'upgrade command: no token needed, configuration kept, reconnected'
 # ---- Phase 11: exposure collection by the installed service (LocalService) ----
 # Off by default: the hub learns from the hello that it is supported, not on.
 $node = $id
+Start-Sleep 3
+$seen = Api "/exposure/$node"
+Write-Host "exposure view of node ${node}: state $($seen.state), collector $($seen.collector | ConvertTo-Json -Compress)"
 WaitFor { (Api "/exposure/$node").state -eq 'disabled' } 'the node reported as supported, collection off'
 $exe = Join-Path (Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'Monitor Agent') 'monitor-agent.exe'
 $tcp = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 17101); $tcp.Start()
