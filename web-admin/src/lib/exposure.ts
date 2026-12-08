@@ -6,7 +6,7 @@ import { isWindows } from "./windows.ts"
 export type Delivery = { id: string; channel: string; ok: boolean; definite: boolean; attempts: number; error: string; at: number; retry_at: number | null; retry: { at: number; ok: boolean; definite: boolean; error: string } | null }
 export type Change = {
   at: number; node: number; kind: string; key: string; proto: string; addr: string; port: number; class: string
-  eph: boolean; expected: boolean; required: boolean; before: string[]; detail: string; seq: number
+  eph: boolean; expected: boolean; required: boolean; before: string[]; detail: string; seq: number; first: number; seen: number
   delivery: string; deliveries: Delivery[]
 }
 export type HistoryRow = { key: string; change: Change; text: string }

@@ -283,7 +283,7 @@ function Baseline({ d, onEdit }: { d: Detail; onEdit: (body: object, done: strin
                         onChange={() => onEdit({ required: { [b.key]: !b.required } }, b.required ? "已取消必需" : "已标为必需")} />
                     </td>
                     <td className="py-1.5">
-                      <Input className="h-7 w-40 text-xs" maxLength={60} value={note[b.key] ?? b.note} placeholder="如 nginx"
+                      <Input className="h-7 w-40 text-xs" maxLength={60} value={note[b.key] ?? b.note} placeholder="备注"
                         onChange={(e) => setNote({ ...note, [b.key]: e.target.value })}
                         onBlur={() => note[b.key] !== undefined && note[b.key] !== b.note && onEdit({ notes: { [b.key]: note[b.key] } }, "备注已保存")} />
                     </td>

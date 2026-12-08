@@ -141,7 +141,7 @@ export function Update({ versions, reload, nodes, site, refusal }: {
             edition with the official agent, so those nodes are left out of it. */}
         {custom.length > 0 && (
           <p className="text-xs leading-relaxed text-muted-foreground">
-            另有 {custom.length} 台运行定制版 Linux agent（{custom.map((n) => n.name).join("、")}），不在此列，也不要对它们执行下面的命令：
+            另有 {custom.length} 台运行定制版 Linux agent（{custom.map((n) => n.name).join("、")}），不在此列，也不要对它们执行官方 agent 的升级命令：
             它们用经签名校验的定制版安装器升级，见「暴露面监控」和 custom/EXPOSURE.md。
           </p>
         )}

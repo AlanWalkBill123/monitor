@@ -174,6 +174,11 @@ fn a_new_listener_is_confirmed_by_a_second_independent_collection_only() {
     assert_eq!(kinds(&out), ["new t|0.0.0.0|8080"]);
     assert!(out.counted);
     assert!(!out.changes[0].expected);
+    assert_eq!(
+        (out.changes[0].first, out.changes[0].seen),
+        (T0 + 900, 2),
+        "first seen, and in how many collections"
+    );
 }
 
 #[test]

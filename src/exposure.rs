@@ -465,6 +465,10 @@ pub struct Change {
     pub detail: String,
     /// The collection that confirmed it.
     pub seq: u64,
+    /// When it was first seen (appearances), and in how many independent
+    /// collections in a row it was seen, or not seen (disappearances).
+    pub first: i64,
+    pub seen: u32,
     /// pending (to notify) | record (not notified by policy) | off
     /// (notifications off) | suppressed (cooldown) | sent | partial |
     /// failed | uncertain | retrying | no_channel
@@ -619,6 +623,7 @@ pub fn apply(st: &mut NodeState, obs: Obs, node: i64, now: i64) -> Outcome {
                 st.confirmed.remove(k);
                 let mut c = Change::of_key("gone", k, obs.at, node, st);
                 c.seq = obs.seq;
+                c.seen = NEED_GONE;
                 c.detail = format!("absent from {NEED_GONE} complete collections in a row");
                 out.changes.push(c);
             }
@@ -670,6 +675,8 @@ pub fn apply(st: &mut NodeState, obs: Obs, node: i64, now: i64) -> Outcome {
         let mut c = Change::of(kind, e, obs.at, node, st);
         c.before = olds;
         c.seq = obs.seq;
+        c.first = t.first;
+        c.seen = t.streak;
         c.detail = format!("seen in {} independent collections since {}", t.streak, t.first);
         out.changes.push(c);
     }
@@ -919,7 +926,18 @@ fn note_for(app: &App, changes: &[(String, Change)], names: &BTreeMap<i64, Strin
         lines.push(format!("【{name}】"));
         for c in list {
             lines.push(format!("• {}", describe(c)));
-            lines.push(format!("  {} 起，经 2 次以上独立采集确认", clock(app, c.at)));
+            lines.push(if c.kind == "gone" {
+                format!("  {} 连续第 {} 次完整采集未看到", clock(app, c.at), c.seen)
+            } else if c.first > 0 && c.first < c.at {
+                format!(
+                    "  首次看到 {}，{} 第 {} 次独立采集确认",
+                    clock(app, c.first),
+                    clock(app, c.at),
+                    c.seen
+                )
+            } else {
+                format!("  {} 经 {} 次独立采集确认", clock(app, c.at), c.seen.max(2))
+            });
         }
     }
     lines.push(String::new());
@@ -1097,7 +1115,13 @@ fn summary(st: &NodeState) -> Value {
     let unexpected = st
         .endpoints
         .iter()
-        .filter(|e| !st.baseline.contains_key(&e.key()) && !e.eph && class(e.ip()) != "loopback")
+        .filter(|e| {
+            let k = e.key();
+            !st.baseline.contains_key(&k)
+                && st.confirmed.contains_key(&k)
+                && !e.eph
+                && class(e.ip()) != "loopback"
+        })
         .count();
     let missing_required = st.baseline.iter().filter(|(k, b)| b.required && !current.contains(*k)).count();
     json!({
