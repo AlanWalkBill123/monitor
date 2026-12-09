@@ -198,4 +198,40 @@ echo "$D" | jq -e '.endpoints | length >= 5' >/dev/null || fail "the last view w
 pass "accepted into the baseline by the administrator; collection off is recorded, nothing reads as closed"
 [ -n "$OUT" ] && { echo "$D" >"$OUT/node-final.json"; admin GET /api/exposure >"$OUT/overview.json"; }
 grep -q 'exposure collection is enabled' "$DIR/agent.log" || fail "the agent did not log its setting"
+
+# Phase 11.1: the node's agent replaced by the official one (what the
+# 「Linux」 install command does), then by the custom edition again (the
+# 「Linux 增强版」 one), with the same token: unsupported meanwhile, nothing
+# closed, the baseline and the history kept.
+kill "$APID"
+sleep 2
+MONITOR_EXPOSURE=1 "$AGENT" --server "$URL" --token "$CTOKEN" --interval 5 >>"$DIR/agent.log" 2>&1 &
+APID=$!
+PIDS="$PIDS $APID"
+wait_for "collection on again" 60 sh -c "[ \"\$(curl -fsS -H 'Cookie: $COOKIE' $URL/api/exposure/$CID | jq -r .state)\" = ok ]"
+BASE=$(admin GET "/api/exposure/$CID" | jq -c '[.baseline[].key] | sort')
+kill "$APID"
+sleep 2
+"$OLD" --server "$URL" --token "$CTOKEN" --interval 5 >>"$DIR/agent.log" 2>&1 &
+APID=$!
+PIDS="$PIDS $APID"
+wait_for "the official agent's hello" 60 sh -c "[ \"\$(curl -fsS -H 'Cookie: $COOKIE' $URL/api/exposure/$CID | jq -r .state)\" = unsupported ]"
+D=$(admin GET "/api/exposure/$CID")
+echo "$D" | jq -e '[.history[].change.kind] | index("gone") == null' >/dev/null || fail "switching to the official agent closed something"
+echo "$D" | jq -e --argjson b "$BASE" '[.baseline[].key] | sort == $b' >/dev/null || fail "the baseline changed"
+echo "$D" | jq -e '.history[] | select(.change.detail | test("without exposure collection"))' >/dev/null || fail "the switch was not recorded"
+echo "$D" | jq -e '.endpoints | length >= 5' >/dev/null || fail "what was seen was dropped"
+pass "custom -> official on the same node: 不支持, the switch recorded, baseline and last view kept, nothing reads as closed"
+kill "$APID"
+sleep 2
+MONITOR_EXPOSURE=1 "$AGENT" --server "$URL" --token "$CTOKEN" --interval 5 >>"$DIR/agent.log" 2>&1 &
+APID=$!
+PIDS="$PIDS $APID"
+wait_for "the custom edition back" 60 sh -c "[ \"\$(curl -fsS -H 'Cookie: $COOKIE' $URL/api/exposure/$CID | jq -r .state)\" = ok ]"
+D=$(admin GET "/api/exposure/$CID")
+echo "$D" | jq -e '[.history[].change.kind] | index("gone") == null' >/dev/null || fail "switching back closed something"
+echo "$D" | jq -e --argjson b "$BASE" '[.baseline[].key] | sort == $b' >/dev/null || fail "the baseline changed"
+echo "$D" | jq -e '.history[] | select(.change.detail | test("again"))' >/dev/null || fail "the return was not recorded"
+[ "$(admin GET /api/nodes | jq '.nodes | length')" = 2 ] || fail "a node was added"
+pass "official -> custom again: collection resumes against the same baseline; no node added, nothing notified twice"
 echo "all exposure end-to-end checks passed"

@@ -13,7 +13,13 @@ import { api, badIfaceName, currentIface, type IfaceChoice, ifaceChoice, ifaceSp
 import { installCommand, registerCommand } from "@/lib/commands"
 import { windowsInstallCommand } from "@/lib/windows"
 import { useVersions } from "@/pages/Update"
-import { type Platform, PlatformPicker, platformOf, WindowsInstallNotes } from "@/pages/Windows"
+import { WindowsInstallNotes } from "@/pages/Windows"
+import { type Edition, editionOf, enhancedInstallLine, initialTab, type Source } from "@/lib/editions"
+import {
+  defaultSource, EditionPicker, EnhancedInstallNotes, EnhancedSteps, LinuxInstallNote, preferredEdition, rememberEdition,
+  SourcePicker, sourceVersion, useHellos,
+} from "@/pages/Editions"
+import { isWindows } from "@/lib/windows"
 import type { Settings } from "@/lib/settings"
 
 // The window lives on the hub; this reads it back and counts down, which is also
@@ -252,9 +258,23 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
   const [confirmRotate, setConfirmRotate] = useState(false)
   const iface = useIfaceOption(currentIface(node))
   const interval = useIntervalOption(node.interval)
-  // Enhanced fork: Linux or Windows, preselected from what the node reports.
-  const [platform, setPlatform] = useState<Platform>(platformOf(node))
-  const bundle = useVersions().versions?.windows_agent
+  // Enhanced fork (Phase 11.1): Linux, Linux 增强版 or Windows, preselected
+  // from the edition the node's agent reports, or for a new node the tab last
+  // chosen for one in this browser. The tab decides what the command installs.
+  const hellos = useHellos()
+  const [picked, setPicked] = useState<Edition | null>(null)
+  const known = hellos ? editionOf(node, hellos.get(node.id)) : undefined
+  const platform: Edition = picked
+    ?? (known ? initialTab(known, preferredEdition()) : isWindows(node) ? "windows" : node.agent_version ? "linux" : preferredEdition())
+  const pick = (e: Edition) => {
+    setPicked(e)
+    if (known === "new" || known === "unknown") rememberEdition(e)
+  }
+  const versions = useVersions().versions
+  const bundle = versions?.windows_agent
+  const fork = versions?.fork_agents
+  const [chosenSource, setSource] = useState<Source | null>(null)
+  const source = chosenSource ?? defaultSource(fork)
 
   // Read as the dialog opens rather than carried in the node list, where it
   // would share an answer with strings agents report. A token rotated meanwhile
@@ -271,8 +291,14 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
     ? ""
     : platform === "windows"
       ? bundle ? windowsInstallCommand(site, token, interval.flag) : ""
-      : iface.valid ? installCommand(site, token, interval.flag, iface.flag) : ""
-  const placeholder = token ? "网卡名有误，改正后显示命令" : unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
+      : !iface.valid
+        ? ""
+        : platform === "enhanced"
+          ? enhancedInstallLine(site, token, source, sourceVersion(fork, source), interval.flag, iface.flag)
+          : installCommand(site, token, interval.flag, iface.flag)
+  const placeholder = !token
+    ? unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
+    : !iface.valid ? "网卡名有误，改正后显示命令" : platform === "enhanced" ? "没有可安装的增强版版本" : ""
 
   async function rotate() {
     setRotating(true)
@@ -303,17 +329,21 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
           {node.agent_version && <DialogDescription>当前 agent v{node.agent_version}</DialogDescription>}
         </DialogHeader>
         <div className="space-y-5">
-          <PlatformPicker value={platform} onPick={setPlatform} />
+          <EditionPicker value={platform} onPick={pick} />
+          {platform === "enhanced" && <EnhancedInstallNotes />}
           <section className="space-y-3">
             <h3 className="text-sm font-medium">安装选项</h3>
             <IntervalOption option={interval} />
             {platform === "windows" ? <WindowsInstallNotes bundle={bundle} /> : <IfaceOption option={iface} />}
+            {platform === "enhanced" && <SourcePicker fork={fork} value={source} onPick={setSource} />}
           </section>
           <section className="space-y-2 border-t pt-5">
-            <h3 className="text-sm font-medium">安装命令</h3>
+            <h3 className="text-sm font-medium">{platform === "enhanced" ? "安装参数" : "安装命令"}</h3>
             <Command className={`max-h-40 min-h-24 ${command ? "" : "text-muted-foreground"}`}>
               {command || placeholder}
             </Command>
+            {platform === "enhanced" && <EnhancedSteps />}
+            {platform === "linux" && <LinuxInstallNote />}
           </section>
           <OptionRow title="换发凭证" hint="旧凭证立即作废，agent 掉线，需用新命令重装">
             <Button variant="outline" size="sm" disabled={rotating} onClick={() => setConfirmRotate(true)}>

@@ -795,6 +795,28 @@ pub fn hello(app: &App, node: i64, facts: &Value) {
             return Vec::new();
         }
         let mut changes = Vec::new();
+        // Enhanced fork (Phase 11.1): the node's agent replaced by an edition
+        // without collection (the official agent), or back. Recorded like a
+        // switch off or on; what was seen and the baseline are kept, and
+        // nothing is taken as closed, since nothing more is collected.
+        if rows[0].is_some() && st.supported != supported && (st.enabled || enabled) {
+            let (kind, detail) = if supported {
+                ("enabled", "the node runs an agent with exposure collection again; collection switched on there")
+            } else {
+                (
+                    "disabled",
+                    "the node now runs an agent without exposure collection; what was seen is kept, nothing is taken as closed",
+                )
+            };
+            changes.push(Change {
+                at: now,
+                node,
+                kind: kind.into(),
+                detail: detail.into(),
+                delivery: "record".into(),
+                ..Change::default()
+            });
+        }
         if st.supported && supported && st.enabled != enabled {
             let kind = if enabled { "enabled" } else { "disabled" };
             let detail = if enabled {

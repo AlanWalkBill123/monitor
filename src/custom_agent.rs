@@ -17,6 +17,104 @@ use tracing::warn;
 
 use crate::{api, App, Shared};
 
+// ---- Phase 11.1: what the fork has published, for the update page ----
+
+/// The newest stable release of each of the fork's own agent editions on
+/// GitHub: the custom Linux edition (`custom-linux-v*`) and the Windows agent
+/// (`custom-v*`). Drafts, pre-releases and any other tag are left out, and the
+/// two are never compared with each other or with the official agent: the
+/// same number can name two editions. Empty where GitHub could not be read,
+/// which the panel shows as unknown, never as up to date.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Published {
+    read_at: i64,
+    pub checked: bool,
+    pub linux: String,
+    pub windows: String,
+}
+
+static PUBLISHED: std::sync::Mutex<Published> = std::sync::Mutex::new(Published {
+    read_at: 0,
+    checked: false,
+    linux: String::new(),
+    windows: String::new(),
+});
+
+#[derive(serde::Deserialize)]
+pub struct Release {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+fn four(v: &str) -> Option<Vec<u64>> {
+    let p: Vec<&str> = v.split('.').collect();
+    (p.len() == 4 && p.iter().all(|x| !x.is_empty() && x.len() <= 6 && x.bytes().all(|b| b.is_ascii_digit())))
+        .then(|| p.iter().map(|x| x.parse().unwrap_or(0)).collect())
+}
+
+/// (custom Linux, Windows): the highest four-number version of each tag family.
+pub fn newest(releases: &[Release]) -> (String, String) {
+    let best = |prefix: &str| {
+        releases
+            .iter()
+            .filter(|r| !r.draft && !r.prerelease)
+            .filter_map(|r| r.tag_name.strip_prefix(prefix))
+            .filter_map(|v| four(v).map(|n| (n, v.to_owned())))
+            .max()
+            .map(|(_, v)| v)
+            .unwrap_or_default()
+    };
+    (best("custom-linux-v"), best("custom-v"))
+}
+
+/// Read as `/api/version` is, at most every six hours (ten minutes after a
+/// failed lookup), and only when an administrator opens the panel.
+pub async fn published(app: &App) -> Published {
+    let now = chrono::Utc::now().timestamp();
+    let cached = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let holds = if cached.checked { 6 * 3600 } else { 600 };
+    if cached.read_at != 0 && (0..holds).contains(&(now - cached.read_at)) {
+        return cached;
+    }
+    let read = match fetch(app).await {
+        Ok(list) => {
+            let (linux, windows) = newest(&list);
+            Published { read_at: now, checked: true, linux, windows }
+        }
+        Err(e) => {
+            warn!("reading {REPO}'s releases failed: {e}");
+            Published { read_at: now, ..Published::default() }
+        }
+    };
+    *PUBLISHED.lock().unwrap_or_else(|e| e.into_inner()) = read.clone();
+    read
+}
+
+async fn fetch(app: &App) -> reqwest::Result<Vec<Release>> {
+    app.http
+        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=100"))
+        .header(header::USER_AGENT, "monitor-hub")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+}
+
+/// The update page's part of `/api/version`.
+pub async fn versions(app: &App) -> serde_json::Value {
+    let p = published(app).await;
+    serde_json::json!({
+        "checked": p.checked,
+        "linux_latest": p.linux,
+        "linux_relay": pin().map(|p| p.version),
+        "windows_latest": p.windows,
+    })
+}
+
 const REPO: &str = "AlanWalkBill123/agent";
 const NAME: &str = "monitor-agent-custom";
 const MAX_MANIFEST: usize = 4096;
@@ -152,6 +250,31 @@ pub async fn relay(State(app): State<Shared>, Path(file): Path<String>) -> Respo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_newest_release_of_each_edition_and_nothing_else() {
+        let r =
+            |t: &str, draft: bool, pre: bool| super::Release { tag_name: t.into(), draft, prerelease: pre };
+        let list = [
+            r("custom-linux-v1.3.0.1", false, false),
+            r("custom-linux-v1.3.0.10", false, false),
+            r("custom-linux-v1.3.0.9", false, false),
+            r("custom-linux-v1.4.0.1", true, false),
+            r("custom-linux-v1.4.0.2", false, true),
+            r("custom-linux-v1.4.0-test", false, false),
+            r("custom-v1.3.0.2", false, false),
+            r("custom-v1.10.0.1", false, false),
+            r("custom-v1.11.0.1", false, true),
+            r("v9.9.9", false, false),
+            r("custom-v1.6.0.8", false, false),
+        ];
+        // Numbers, not text: 1.3.0.10 after 1.3.0.9; 1.10 after 1.6.
+        assert_eq!(super::newest(&list), ("1.3.0.10".into(), "1.10.0.1".into()));
+        assert_eq!(super::newest(&[]), (String::new(), String::new()));
+        // Across an upstream change with the revision reset.
+        let list = [r("custom-linux-v1.3.0.9", false, false), r("custom-linux-v1.4.0.1", false, false)];
+        assert_eq!(super::newest(&list).0, "1.4.0.1");
+    }
+
     use super::*;
 
     fn manifest(bin: &[u8], inst: &[u8]) -> String {

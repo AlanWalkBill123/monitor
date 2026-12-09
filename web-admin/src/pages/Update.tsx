@@ -10,9 +10,10 @@ import { Switch } from "@/components/ui/switch"
 import { Command, copy, OptionRow } from "@/components/common"
 import { api, behind, type Node, outdatedAgents } from "@/lib/api"
 import { upgradeCommand } from "@/lib/commands"
-import { isCustomLinux } from "@/lib/exposure"
-import { linuxNodes } from "@/lib/windows"
-import { EnhancedHubNote, WindowsUpdateCard } from "@/pages/Windows"
+import { type Edition, editionOf, guardOfficial } from "@/lib/editions"
+import { windowsUpgradeCommand } from "@/lib/windows"
+import { EditionPicker, EnhancedUpdate, type ForkAgents, useHellos, WindowsUpdate } from "@/pages/Editions"
+import { EnhancedHubNote } from "@/pages/Windows"
 
 export type Versions = {
   hub: string
@@ -21,6 +22,8 @@ export type Versions = {
   notice: boolean
   /** Enhanced fork: the bundled Windows agent, null without one. */
   windows_agent?: { version: string; source: string } | null
+  /** Enhanced fork (Phase 11.1): the fork's own published editions and the relayed custom Linux one. */
+  fork_agents?: ForkAgents
 }
 
 /**
@@ -76,14 +79,18 @@ export function Update({ versions, reload, nodes, site, refusal }: {
   refusal: string
 }) {
   const [saving, setSaving] = useState(false)
+  // Enhanced fork (Phase 11.1): three editions, three tabs. Each node is
+  // compared only with its own edition's release, its edition taken from what
+  // its agent says, never from its version number.
+  const [tab, setTab] = useState<Edition>("linux")
+  const hellos = useHellos()
   if (!versions) return null
-  // Enhanced fork: Windows nodes have their own card and are never offered the Linux command.
-  // Enhanced fork (Phase 11): custom Linux edition nodes are upgraded with
-  // their own verified installer, never the official command below.
-  const custom = linuxNodes(nodes).filter(isCustomLinux)
-  const outdated = outdatedAgents(linuxNodes(nodes).filter((n) => !isCustomLinux(n)), versions.agent_latest)
+  const of = (e: string) => nodes.filter((n) => (hellos ? editionOf(n, hellos.get(n.id)) : "unknown") === e)
+  const unknownLinux = of("unknown")
+  const outdated = outdatedAgents(of("linux"), versions.agent_latest)
   const offline = outdated.filter((n) => !n.online).length
-  const upgrade = refusal ? "" : upgradeCommand(site)
+  // Refuses a Linux 增强版 machine, which install.sh would otherwise turn official.
+  const upgrade = refusal ? "" : guardOfficial(upgradeCommand(site))
   const unreachable = !versions.hub_latest && !versions.agent_latest
 
   // Applied on the spot: one switch, and the navigation changes with it.
@@ -129,6 +136,20 @@ export function Update({ versions, reload, nodes, site, refusal }: {
       <Card className="gap-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-medium">agent</h3>
+          <EditionPicker value={tab} onPick={setTab} />
+        </div>
+        {tab === "enhanced" && <EnhancedUpdate nodes={of("enhanced")} fork={versions.fork_agents} />}
+        {tab === "windows" && (
+          <WindowsUpdate
+            nodes={of("windows")}
+            fork={versions.fork_agents}
+            bundle={versions.windows_agent}
+            command={refusal ? "" : windowsUpgradeCommand(site)}
+          />
+        )}
+        {tab === "linux" && <>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">官方 Linux agent</span>
           <span className="text-xs text-muted-foreground">
             {versions.agent_latest
               ? outdated.length
@@ -137,12 +158,14 @@ export function Update({ versions, reload, nodes, site, refusal }: {
               : "查不到版本"}
           </span>
         </div>
-        {/* Enhanced fork (Phase 11): the command below would replace the custom
-            edition with the official agent, so those nodes are left out of it. */}
-        {custom.length > 0 && (
+        {/* Enhanced fork (Phase 11.1): Linux 增强版 nodes are on their own tab,
+            and the command below refuses to run on one. */}
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          只对运行官方 Linux agent 的节点。Linux 增强版节点在「Linux 增强版」页更新；这条命令在增强版机器上只会提示，不会换回官方 agent。
+        </p>
+        {unknownLinux.length > 0 && (
           <p className="text-xs leading-relaxed text-muted-foreground">
-            另有 {custom.length} 台运行定制版 Linux agent（{custom.map((n) => n.name).join("、")}），不在此列，也不要对它们执行官方 agent 的升级命令：
-            它们用经签名校验的定制版安装器升级，见「暴露面监控」和 custom/EXPOSURE.md。
+            {unknownLinux.length} 台的 agent 版本类型未知（{unknownLinux.map((n) => n.name).join("、")}）：它们自这个 hub 版本以来还没有连接过，连上后自动归类。
           </p>
         )}
         {/* Also where the lookup failed: the command does not depend on it, and a
@@ -210,9 +233,8 @@ export function Update({ versions, reload, nodes, site, refusal }: {
             )}
           </>
         )}
+        </>}
       </Card>
-
-      <WindowsUpdateCard nodes={nodes} site={site} refusal={refusal} bundle={versions.windows_agent} />
 
       <OptionRow
         title="更新提醒"

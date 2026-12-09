@@ -99,3 +99,51 @@ jobs:
             echo
             cat exposure-out/memory.txt
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Enhanced fork (Phase 11.1): the agent lifecycle as an administrator runs it,
+  # against this hub: the panel's own commands (web-admin/src/lib/editions.ts),
+  # this branch's install.sh, and the agent branch's bootstrap and installer
+  # with throwaway keys. Installs a system service, so on its own runner.
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: agentref
+        run: |
+          if git ls-remote --exit-code --heads https://github.com/AlanWalkBill123/agent "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=custom" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AlanWalkBill123/agent
+          ref: ${{ steps.agentref.outputs.ref }}
+          path: agent-src
+          persist-credentials: false
+      - run: ./scripts/theme.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web-admin/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web-admin
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: cargo build
+      - name: Test agent builds (throwaway keys)
+        run: |
+          if [ ! -f agent-src/scripts/custom-linux/bootstrap.sh ]; then
+            echo "::notice::the agent at ${{ steps.agentref.outputs.ref }} has no bootstrap; skipped"; exit 0
+          fi
+          (cd agent-src && scripts/custom-linux/ci-build.sh "$RUNNER_TEMP/work" "$GITHUB_WORKSPACE/install.sh")
+      - name: Lifecycle end to end
+        run: |
+          [ -f agent-src/scripts/custom-linux/bootstrap.sh ] || exit 0
+          sudo scripts/custom-lifecycle-e2e.sh target/debug/monitor-hub agent-src "$RUNNER_TEMP/work" | tee -a "$GITHUB_STEP_SUMMARY"

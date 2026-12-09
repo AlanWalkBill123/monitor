@@ -69,6 +69,12 @@ $r = RunPS51 (PanelCommand @('-Server', "'$Hub'", '-Token', "'$token'"))
 Write-Host $r.Out
 if (-not $r.Ok -or $r.Out -notmatch 'connected\.') { Fail 'install' }
 Pass 'installed with the generated command in PowerShell 5.1, and the script reported the connection'
+# Phase 11.1: a fresh install switches exposure collection on.
+$exe = Join-Path (Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'Monitor Agent') 'monitor-agent.exe'
+$config = Join-Path $env:ProgramData 'monitor-agent\config\agent.env'
+if (-not (Select-String -Quiet -Path $config -Pattern '^MONITOR_EXPOSURE=1')) { Fail 'a fresh install did not switch exposure collection on' }
+if ((& $exe status | Out-String) -notmatch 'exposure collection: on') { Fail 'status does not report collection on' }
+Pass 'a fresh install has exposure collection on, with no extra command'
 
 WaitFor { $n = Node; $n.online -and $n.metrics -and $n.metrics.mem_total -gt 0 } 'the node online with metrics'
 $n = Node
@@ -115,18 +121,20 @@ SignIn
 WaitFor { (Node).online } 'the node back after a hub restart' 120
 Pass 'reconnects after the hub restarts'
 
-# ---- upgrade keeps the configuration ----
-$config = Join-Path $env:ProgramData 'monitor-agent\config\agent.env'
+# ---- the update command when this agent is current: nothing happens ----
 $hash = (Get-FileHash $config).Hash
-$r = RunPS51 (PanelCommand @('-Server', "'$Hub'", '-Upgrade'))
-Write-Host $r.Out
-if (-not $r.Ok -or $r.Out -notmatch 'connected\.') { Fail 'upgrade' }
-if ((Get-FileHash $config).Hash -ne $hash) { Fail 'the upgrade changed the configuration' }
-WaitFor { (Node).online } 'the node after the upgrade'
-Pass 'upgrade command: no token needed, configuration kept, reconnected'
+$pid0 = (Get-CimInstance Win32_Service -Filter "Name='monitor-agent'").ProcessId
+foreach ($cmd in @((PanelCommand @('-Server', "'$Hub'", '-Upgrade')), (PanelCommand @('-Server', "'$Hub'", '-Token', "'$token'")))) {
+    $r = RunPS51 $cmd
+    Write-Host $r.Out
+    if (-not $r.Ok -or $r.Out -notmatch 'nothing to do') { Fail 'an up-to-date agent was reinstalled' }
+}
+if ((Get-CimInstance Win32_Service -Filter "Name='monitor-agent'").ProcessId -ne $pid0) { Fail 'the service was restarted' }
+if ((Get-FileHash $config).Hash -ne $hash) { Fail 'the configuration changed' }
+Pass 'update and install commands on a current agent: exit successfully, no download, no restart, configuration untouched'
 
 # ---- Phase 11: exposure collection by the installed service (LocalService) ----
-# Off by default: the hub learns from the hello that it is supported, not on.
+# On since the fresh install; the service collects anew when it restarts.
 $node = $id
 # A session of its own, sent as a plain Cookie header (as the Linux tests do).
 $login = Invoke-WebRequest -UseBasicParsing "$Hub/api/auth/login" -Method Post -ContentType 'application/json' -Body (@{ password = $Password } | ConvertTo-Json)
@@ -134,14 +142,11 @@ $cookie = (@($login.Headers['Set-Cookie']) | Where-Object { $_ -like 'monitor_se
 function Expo($path) { Invoke-RestMethod "$Hub/api$path" -Headers @{ Cookie = $cookie } }
 $seen = Expo "/exposure/$node"
 Write-Host "exposure view of node ${node}: state $($seen.state), collector $($seen.collector | ConvertTo-Json -Compress)"
-WaitFor { (Expo "/exposure/$node").state -eq 'disabled' } 'the node reported as supported, collection off'
-$exe = Join-Path (Join-Path $(if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }) 'Monitor Agent') 'monitor-agent.exe'
 $tcp = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 17101); $tcp.Start()
 $tcp6 = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::IPv6Loopback, 17102); $tcp6.Start()
 $udp = [System.Net.Sockets.UdpClient]::new(17103)
-# Switched on by an Administrator on the node, the only place it can be.
-& $exe install --exposure on | Write-Host
-WaitFor { (Expo "/exposure/$node").state -eq 'ok' } 'the first exposure snapshot from the service' 120
+Restart-Service monitor-agent
+WaitFor { $e = Expo "/exposure/$node"; $e.state -eq 'ok' -and ($e.endpoints | Where-Object { $_.key -eq 't|0.0.0.0|17101' }) } 'a snapshot with the test listeners' 120
 $d = Expo "/exposure/$node"
 foreach ($k in @('t|0.0.0.0|17101', 't|::1|17102', 'u|0.0.0.0|17103')) {
     if (-not ($d.endpoints | Where-Object { $_.key -eq $k })) { Fail "the service's snapshot lacks $k" }
@@ -159,6 +164,19 @@ if ($public -match '17101|exposure') { Fail 'the public node list carries exposu
 WaitFor { (Expo "/exposure/$node").state -eq 'disabled' } 'collection off'
 if (-not ((Expo "/exposure/$node").endpoints | Where-Object { $_.key -eq 't|0.0.0.0|17101' })) { Fail 'switching off dropped what was seen' }
 Pass 'switched off on the node: recorded as disabled, the last view kept, nothing read as closed'
+
+# Phase 11.1: a real upgrade (the installed executable differs from the
+# bundled one) keeps collection off, as the administrator left it.
+$good = (Get-FileHash $exe).Hash
+Stop-Service monitor-agent
+[IO.File]::AppendAllText($exe, "x")
+$r = RunPS51 (PanelCommand @('-Server', "'$Hub'", '-Upgrade'))
+Write-Host $r.Out
+if (-not $r.Ok -or $r.Out -notmatch 'connected\.') { Fail 'upgrade' }
+if ((Get-FileHash $exe).Hash -ne $good) { Fail 'the executable was not replaced by the bundled one' }
+if (-not (Select-String -Quiet -Path $config -Pattern '^MONITOR_EXPOSURE=0')) { Fail 'the upgrade changed the exposure setting' }
+WaitFor { (Expo "/exposure/$node").state -eq 'disabled' } 'collection still off after the upgrade'
+Pass 'an upgrade keeps exposure collection off; the configuration is kept'
 $tcp.Stop(); $tcp6.Stop(); $udp.Close()
 
 # The token appears nowhere it should not.

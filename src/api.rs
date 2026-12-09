@@ -2110,6 +2110,8 @@ pub async fn versions(_: Admin, State(app): State<Shared>) -> Json<Value> {
         "agent_latest": latest.agent,
         // Enhanced fork: the Windows agent this hub bundles, null without one.
         "windows_agent": crate::windows_install::version_info(),
+        // Enhanced fork (Phase 11.1): the fork's own editions, each on its own.
+        "fork_agents": crate::custom_agent::versions(&app).await,
         // Whether the navigation marks an update. It governs the mark alone: the
         // lookup runs either way, so the update page still answers when opened.
         "notice": app.db.get("update_notice").as_deref() != Some("off"),

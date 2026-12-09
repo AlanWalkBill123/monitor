@@ -70,6 +70,26 @@ if ($Server -notmatch '^https?://[^\s/]+$') { Fail "-Server must be the hub's ba
 if (-not $Upgrade -and -not $Token -and -not (Test-Path $ConfigFile)) { Fail '-Token is required for a new installation' }
 if ($AgentSha256 -notmatch '^[0-9a-f]{64}$') { Fail 'this hub serves no Windows agent' }
 
+# Enhanced fork (Phase 11.1): a machine without a configuration is a fresh
+# install, and gets exposure collection on (choosing this agent and running
+# this command on the machine is the opt-in). Anywhere else the machine's own
+# setting is kept: an upgrade or reinstall never switches it.
+$Fresh = -not (Test-Path $ConfigFile)
+# Nothing to do, and no restart, when this exact agent runs already and the
+# command asks for nothing else.
+if (-not $Fresh -and (Test-Path $Installed) -and
+    (Get-FileHash $Installed -Algorithm SHA256).Hash.ToLowerInvariant() -eq $AgentSha256) {
+    $saved = @{}
+    foreach ($line in Get-Content $ConfigFile) { if ($line -match '^([A-Z_]+)=(.*)$') { $saved[$Matches[1]] = $Matches[2].Trim() } }
+    $same = ($Upgrade -or ($saved['MONITOR_SERVER'] -eq $Server -and $saved['MONITOR_TOKEN'] -eq $Token)) -and
+        ($Interval -le 0 -or "$Interval" -eq $saved['MONITOR_INTERVAL'])
+    $service = Get-Service monitor-agent -ErrorAction SilentlyContinue
+    if ($same -and $service -and $service.Status -eq 'Running') {
+        Say "monitor-agent $AgentVersion is installed and running with this configuration; nothing to do"
+        return
+    }
+}
+
 # TLS 1.2 for this process only; PowerShell 5.1 may default to older versions.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
@@ -100,6 +120,7 @@ try {
     $arguments = @('install')
     if (-not $Upgrade) { $arguments += @('--server', $Server) }
     if ($Interval -gt 0) { $arguments += @('--interval', "$Interval") }
+    if ($Fresh -and -not $Upgrade) { $arguments += @('--exposure', 'on') }
     if ($Token) { $env:MONITOR_TOKEN = $Token }
     try {
         & $staged @arguments
@@ -118,6 +139,9 @@ for ($i = 0; $i -lt 60; $i++) {
     $new = if (Test-Path $LogFile) { @(Get-Content $LogFile | Select-Object -Skip $logLines) } else { @() }
     if ($new -match 'connected to ') {
         Say "connected. monitor-agent $AgentVersion is installed as the Windows Service 'monitor-agent'."
+        if ($Fresh -and -not $Upgrade) {
+            Say "exposure collection is on (listening ports, reported for the hub's exposure monitoring); turn it off with: & '$Installed' install --exposure off"
+        }
         return
     }
 }
