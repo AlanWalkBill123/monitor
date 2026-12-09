@@ -182,6 +182,43 @@ the workflow's.
 - **Windows agent 1.3.0.2** (exposure collection) is released with the
   agent's `custom-release` as before, then pinned in `windows-agent.pin`.
 
+### Agent editions in the panel (Phase 11.1)
+
+- **Three tabs** in the install dialog and on the update page: Linux
+  (official), Linux 增强版, Windows. A node's edition comes from its agent's
+  hello (`/api/exposure` → `edition`), never from its version number:
+  Windows and Linux 增强版 can report the same four-part version. Logic and
+  commands: `web-admin/src/lib/editions.ts` (tests: `editions.test.ts`).
+- **Versions** (`/api/version` → `fork_agents`): the newest stable
+  `custom-linux-v*` and `custom-v*` releases of the agent repository (drafts,
+  pre-releases and other tags left out), cached like the upstream lookup; and
+  the relayed pin. Each edition's nodes are compared only with their own
+  edition, and an unknown version is never shown as up to date.
+- **Agent-only releases need no hub release.** Nodes that reach GitHub update
+  from it as soon as a custom Linux release is published (update page,
+  source GitHub). The relay (`/agent/custom/<file>`) serves only
+  `custom-linux-agent.pin`, compiled in: GitHub-less and IPv6-only nodes that
+  use it get a new version with the next hub release that pins it. The
+  Windows agent is bundled, so a new Windows agent always needs a hub
+  release; the update page says when GitHub has a newer one than the hub
+  bundles.
+- **The official `install.sh` is embedded in the signed custom installer**
+  (agent `scripts/custom-linux/install-custom.sh`, for fresh installs). When
+  an upstream sync changes `install.sh`, the agent's custom-ci warns; the
+  next custom Linux release re-embeds it (`embed-official.sh`). Until then
+  the embedded copy keeps working: both are complete official installers.
+- **Compatibility tests:** `scripts/custom-lifecycle-e2e.sh` (custom-ci job
+  `lifecycle`) runs, against this branch's hub and `install.sh`, with the
+  agent branch of the same name (else `custom`) and throwaway keys: fresh
+  增强版 install, the official update command refused on it, back to official
+  with the 「Linux」 command, the 增强版 update command refused there, official
+  → 增强版, update, up-to-date update, collection off kept. Run it on every
+  upstream sync branch: it is the contract between upstream's `install.sh`
+  and the custom flow.
+- **The bootstrap** (agent `scripts/custom-linux/bootstrap.sh`) is the
+  owner's, never served or displayed by the hub; the panel shows only the
+  data line it reads.
+
 The hub never bundles an unreleased or unverified agent. Release builds only
 take `windows-agent.pin`. Test builds (`--artifact`, `WINDOWS_AGENT_TEST_BUILD`)
 are labelled 测试构建 and exist only in the e2e workflow.

@@ -10,9 +10,9 @@ import { Switch } from "@/components/ui/switch"
 import { Command, copy, OptionRow } from "@/components/common"
 import { api, behind, type Node, outdatedAgents } from "@/lib/api"
 import { upgradeCommand } from "@/lib/commands"
-import { type Edition, editionOf, guardOfficial } from "@/lib/editions"
+import { type Edition, editionOf, guardOfficial, tally } from "@/lib/editions"
 import { windowsUpgradeCommand } from "@/lib/windows"
-import { EditionPicker, EnhancedUpdate, type ForkAgents, useHellos, WindowsUpdate } from "@/pages/Editions"
+import { EditionPicker, EnhancedUpdate, type ForkAgents, TallyLine, useHellos, WindowsUpdate } from "@/pages/Editions"
 import { EnhancedHubNote } from "@/pages/Windows"
 
 export type Versions = {
@@ -149,14 +149,7 @@ export function Update({ versions, reload, nodes, site, refusal }: {
         )}
         {tab === "linux" && <>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">官方 Linux agent</span>
-          <span className="text-xs text-muted-foreground">
-            {versions.agent_latest
-              ? outdated.length
-                ? <>最新 v{versions.agent_latest} · <span className="font-medium text-foreground">{outdated.length} 台待升级</span></>
-                : `全部已是最新 v${versions.agent_latest}`
-              : "查不到版本"}
-          </span>
+          <TallyLine t={tally(of("linux"), versions.agent_latest)} target={versions.agent_latest} what="最新" />
         </div>
         {/* Enhanced fork (Phase 11.1): Linux 增强版 nodes are on their own tab,
             and the command below refuses to run on one. */}

@@ -129,6 +129,13 @@ Only these features exist on top of upstream:
    - structured service metadata beside the asset record (`asset:svc:<id>`);
    - `/agent/custom/<file>` relays the custom Linux edition pinned in
      `custom-linux-agent.pin`; the official agent route is untouched.
+   - Phase 11.1: the install dialog and the update page have three tabs
+     (Linux, Linux 增强版, Windows; `lib/editions.ts`, `pages/Editions.tsx`).
+     A node's edition comes from its hello, never its version number. The
+     增强版 tab shows a data line for the owner's own bootstrap (agent
+     repository), never a command to trust; the update commands never switch
+     editions. Fresh Windows installs switch collection on; every other
+     install and update keeps the node's setting.
 
    Admin-only, off by default, nothing in `NodeView`. Design:
    `custom/EXPOSURE.md`; the edition and its trust chain: agent repository,

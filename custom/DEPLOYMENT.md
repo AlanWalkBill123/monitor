@@ -293,6 +293,21 @@ settings.
     refused, newer ones taken). Changes during the rollback are confirmed
     afresh, never notified twice.
 
+- `v1.6.0-custom.8` → `v1.6.0-custom.9` (agent editions, Phase 11.1) is a
+  drop-in image change, with the same schema (15):
+  - Nothing changes on any node because the hub is upgraded. The install
+    dialog and the update page gain the Linux 增强版 tab; commands are text
+    you copy and run on a machine.
+  - Fresh Windows installs from custom.9 have exposure collection on;
+    existing Windows nodes keep their setting through every update.
+  - The relay pins custom Linux 1.3.0.2 (see the release notes).
+  - No new `setting` row. The preferred tab for new nodes is kept in the
+    browser only.
+- **Rolling back from custom.9 to custom.8:** change the image in place.
+  Nodes are unaffected; custom.8's update page shows its own two cards again.
+  An exposure history row custom.9 wrote for an edition switch reads in
+  custom.8 as a 采集关闭/开启 record.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

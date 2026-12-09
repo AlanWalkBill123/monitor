@@ -121,7 +121,7 @@ export function LinuxInstallNote() {
 
 // ---- the update page ----
 
-function TallyLine({ t, target, what }: { t: Tally<Node>; target: string; what: string }) {
+export function TallyLine({ t, target, what }: { t: Tally<Node>; target: string; what: string }) {
   const all = t.current.length + t.outdated.length + t.ahead.length + t.unknown.length
   if (!target) return <span className="text-xs text-muted-foreground">查不到版本{all ? ` · ${all} 台` : ""}</span>
   if (all === 0) return <span className="text-xs text-muted-foreground">{what} v{target} · 暂无节点</span>
