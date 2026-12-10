@@ -1,7 +1,7 @@
 /// <reference types="node" />
 // Enhanced fork (Phase 11.1): editions, the 增强版 line and the update commands.
 import assert from "node:assert/strict"
-import { editionOf, enhancedInstallLine, enhancedLine, enhancedUpgradeCommand, guardOfficial, initialTab, tally } from "./editions.ts"
+import { editionOf, enhancedCommand, enhancedInstallCommand, enhancedInstallLine, shellQuote, enhancedLine, enhancedUpgradeCommand, guardOfficial, initialTab, tally } from "./editions.ts"
 
 const site = "https://monitor.example.com"
 const token = "0123456789abcdef".repeat(4)
@@ -31,6 +31,26 @@ for (const bad of ["http://monitor.example.com", "https://127.0.0.1", "https://l
 assert.equal(enhancedInstallLine(site, token, "hub", ""), "", "no version: no line, never a guess")
 assert.doesNotMatch(enhancedInstallLine(site, token, "hub", "1.3.0.2"), /[;|&$`()<>]/, "nothing a shell would act on")
 assert.doesNotMatch(enhancedInstallLine(site, token, "hub", "1.3.0.2"), /exposure|fingerprint/, "no remote setting, no trust anchor")
+
+// Phase 11.1.1: the one-command installation, the bootstrap checked by its hash.
+const sha = "55e5e4abd9411b1c4c0a6f52e0f660497abda25c73720ca584f58f0eb9d67a04"
+const cmd = enhancedInstallCommand(site, token, "hub", "1.3.0.2", sha)
+assert.equal(cmd,
+  "curl -fsSL https://monitor.example.com/agent/custom/bootstrap.sh | sh -c "
+  + `'b=$(cat) && [ "$(printf "%s\\n" "$b" | sha256sum | cut -d" " -f1)" = ${sha} ] || `
+  + `{ echo "monitor-enhanced: 引导脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
+  + `printf "%s\\n" "$b" | sed "1d;\\$d" | sh -s -- "$1"' sh `
+  + `'monitor-enhanced server=https://monitor.example.com token=${token} source=hub version=1.3.0.2'`)
+assert.ok(cmd.endsWith(`sh '${enhancedInstallLine(site, token, "hub", "1.3.0.2")}'`), "the line, as the advanced method shows it, as one argument")
+assert.match(enhancedInstallCommand(site, token, "github", "1.3.0.3", sha, 5, ""), / 'monitor-enhanced .* source=github version=1\.3\.0\.3 interval=5 iface='$/)
+for (const bad of ["", "55e5", sha.toUpperCase(), `${sha} ; reboot`]) {
+  assert.equal(enhancedInstallCommand(site, token, "hub", "1.3.0.2", bad), "", `bootstrap hash ${bad}`)
+}
+assert.equal(enhancedInstallCommand("http://monitor.example.com", token, "hub", "1.3.0.2", sha), "", "https domain entries only")
+assert.equal(enhancedInstallCommand(site, token, "hub", "", sha), "")
+assert.equal(shellQuote("a'b"), `'a'\\''b'`)
+assert.equal(enhancedCommand("https://h.example", "x'$(reboot)", "hub", "1.3.0.2", sha).split("sh 'monitor-enhanced")[1],
+  ` server=https://h.example token=x'\\''$(reboot) source=hub version=1.3.0.2'`, "anything odd stays one quoted word")
 
 // Update commands: one per edition, none switches editions.
 assert.equal(enhancedUpgradeCommand("hub", "1.3.0.2"),

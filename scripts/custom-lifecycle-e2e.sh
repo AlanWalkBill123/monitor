@@ -1,7 +1,8 @@
 #!/bin/sh
 # Enhanced fork (Phase 11.1): the agent lifecycle against a real hub, as root
 # on a disposable runner (custom-ci only; it installs a system service). The
-# commands are the ones the panel shows, printed by web-admin/src/lib/editions.ts
+# commands are the ones the panel shows (since 11.1.1 the 增强版 tab's one
+# command, its bootstrap served beside the test release), printed by web-admin/src/lib/editions.ts
 # itself; the installs go through this branch's install.sh and the agent
 # repository's bootstrap and installer, with throwaway test keys:
 #
@@ -97,6 +98,11 @@ sed '1d;$d' "$A/scripts/custom-linux/bootstrap.sh" | awk -v k="$KEY" -v ed="$EDI
 	skip { next }
 	/^EDITION=/ { print "EDITION=" ed; next }
 	{ print }' >"$W/boot.sh"
+# Phase 11.1.1: as the hub serves it (/agent/custom/bootstrap.sh), wrapped as
+# the owner's file is, for the panel's one-command installation.
+{ echo "sh -s <<'MONITOR_ENHANCED'"; cat "$W/boot.sh"; echo MONITOR_ENHANCED; } >"$W/bootstrap.sh"
+BOOT_SHA=$(sha256sum "$W/bootstrap.sh" | cut -d' ' -f1)
+cp "$W/bootstrap.sh" "$W/r1/" && cp "$W/bootstrap.sh" "$W/r2/"
 
 # ---- the hub, and in front of it the relay a hub release would pin ----
 "$HUB" --listen "127.0.0.1:$PORT" --db "$DIR/hub.db" --themes "$DIR/themes" >"$DIR/hub.log" 2>&1 &
@@ -147,17 +153,18 @@ one_node() { [ "$(admin GET /api/nodes | jq '.nodes | length')" = 1 ] || fail "t
 
 # ---- the panel's own commands ----
 panel() { node --input-type=module -e "import * as e from '$ROOT/web-admin/src/lib/editions.ts'; console.log($1)"; }
-LINE1=$(panel "e.enhancedLine('$S', '$TOKEN', 'hub', '$V1')")
 LINE2=$(panel "e.enhancedLine('$S', '$TOKEN', 'hub', '$V2')")
+INSTALL1=$(panel "e.enhancedCommand('$S', '$TOKEN', 'hub', '$V1', '$BOOT_SHA')")
+INSTALL2=$(panel "e.enhancedCommand('$S', '$TOKEN', 'hub', '$V2', '$BOOT_SHA')")
 OFFICIAL_INSTALL="curl -fsSL $S/install.sh | sh -s -- --server $S --token $TOKEN"
 OFFICIAL_UPDATE=$(panel "e.guardOfficial('curl -fsSL $S/install.sh | sh -s -- --upgrade')")
 ENHANCED_UPDATE=$(panel "e.enhancedUpgradeCommand('hub', '$V2')")
-echo "增强版 line: $(echo "$LINE1" | sed "s/$TOKEN/<token>/")"
+echo "增强版 command: $(echo "$INSTALL1" | sed "s/$TOKEN/<token>/")"
 echo "增强版 update: $ENHANCED_UPDATE"
 
 # 1. A fresh machine, the 「Linux 增强版」 tab: one command, connection confirmed.
 [ ! -e "$BIN" ] || fail "the runner already has an agent"
-expect 0 "fresh install" sh "$W/boot.sh" "$LINE1"
+expect 0 "fresh install" sh -c "$INSTALL1"
 grep -q 'connected to the hub' "$DIR/out" || fail "connection not confirmed"
 [ "$(version)" = "$V1 $EDITION" ] || fail "installed $(version)"
 grep -qx 'MONITOR_EXPOSURE=1' "$ENVF" || fail "exposure not on"
@@ -165,7 +172,7 @@ wait_for "the first collection" 60 state_is ok
 [ "$(exposure .collector.edition)" = "$EDITION" ] || fail "edition $(exposure .collector.edition)"
 one_node
 BASE=$(admin GET "/api/exposure/$ID" | jq -c '[.baseline[].key] | sort')
-pass "fresh 增强版 install from the panel's line: connected, exposure collected (state ok), one node"
+pass "fresh 增强版 install from the panel's command: connected, exposure collected (state ok), one node"
 
 # 2. The official update command on it: refused, nothing changed.
 before=$(sha256sum "$BIN")
@@ -191,7 +198,7 @@ grep -q 'never switches editions\|本机未安装 Linux 增强版' "$DIR/out" ||
 pass "the 增强版 update command never switches the official agent"
 
 # 5. The 「Linux 增强版」 tab again: official -> custom, same node, exposure on.
-expect 0 "official -> custom" sh "$W/boot.sh" "$LINE1"
+expect 0 "official -> custom" sh -c "$INSTALL1"
 [ "$(version)" = "$V1 $EDITION" ] || fail "installed $(version)"
 wait_for "collection again" 60 state_is ok
 admin GET "/api/exposure/$ID" | jq -e '[.history[].change.kind] | index("gone") == null' >/dev/null || fail "something read as closed"
@@ -212,11 +219,17 @@ pass "增强版 update: $V1 -> $V2 verified by the installed agent, exposure kep
 # 7. Collection switched off locally survives a reinstall from the panel.
 sh "$KEPT" --exposure off >"$DIR/out" 2>&1 || fail "exposure off"
 wait_for "未开启" 60 state_is disabled
-expect 0 "reinstall" sh "$W/boot.sh" "$LINE2"
+expect 0 "reinstall" sh -c "$INSTALL2"
 grep -q '^MONITOR_EXPOSURE=' "$ENVF" && fail "a reinstall switched collection back on"
 state_is disabled || fail "state $(exposure .state)"
 one_node
 pass "collection off on the node stays off through a reinstall; the hub shows 未开启"
+
+# 8. The independent method (owner's bootstrap, the line alone) still works.
+expect 0 "independent bootstrap" sh "$W/boot.sh" "$LINE2"
+[ "$(version)" = "$V2 $EDITION" ] || fail "installed $(version)"
+grep -q '^MONITOR_EXPOSURE=' "$ENVF" && fail "collection switched back on"
+pass "独立可信安装: the owner's bootstrap with the panel's line alone still runs, setting kept"
 
 sh "$ROOT/install.sh" --uninstall >/dev/null 2>&1 || true
 echo "all lifecycle end-to-end checks passed"

@@ -98,6 +98,11 @@ jobs:
             done
             echo "$TAG $arch: manifest pinned, files match, signed by $ID, provenance of commit $C"
           done
+          # Phase 11.1.1: the bootstrap this hub serves is the owner-reviewed
+          # file at the pinned release's commit, byte for byte.
+          gh api -H 'Accept: application/vnd.github.raw' "repos/$A/contents/scripts/custom-linux/bootstrap.sh?ref=$C" > "$D/bootstrap.sh"
+          cmp custom-linux-bootstrap.sh "$D/bootstrap.sh" || { echo "::error::custom-linux-bootstrap.sh is not $A's bootstrap at $C"; exit 1; }
+          echo "bundled bootstrap: $A scripts/custom-linux/bootstrap.sh at $C, SHA-256 $(sha256sum < custom-linux-bootstrap.sh | cut -d' ' -f1)"
           cp "$D/monitor-agent-custom-x86_64.manifest" "$RUNNER_TEMP/tampered.manifest"
           printf '\n' >> "$RUNNER_TEMP/tampered.manifest"
           if gh attestation verify "$RUNNER_TEMP/tampered.manifest" --repo "$A" \

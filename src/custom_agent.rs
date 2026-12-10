@@ -9,6 +9,20 @@
 //! `custom-linux-agent.pin`: each manifest by its SHA-256, each file by the
 //! size and hash its manifest names, each binary by its ELF machine. The
 //! official `/agent/{arch}` route, its key and `install.sh` are untouched.
+//!
+//! Phase 11.1.1: `/agent/custom/bootstrap.sh` serves the owner-reviewed
+//! bootstrap (`custom-linux-bootstrap.sh`, byte-identical to the agent
+//! repository's `scripts/custom-linux/bootstrap.sh` at the pinned release's
+//! commit; custom-build checks this), so that the panel's 「Linux 增强版」 tab
+//! can show one command, as the official tab does. That command trusts this
+//! hub for the bootstrap it runs, as `install.sh` is trusted: it checks the
+//! download against the SHA-256 written into it, which guards against a
+//! truncated or altered transfer, not against a hub that is itself
+//! compromised. Everything the bootstrap then checks -- the signed manifest,
+//! the keys and fingerprints it carries, both files' hashes, the installed
+//! agent's own verification and downgrade rule -- is unchanged. An owner who
+//! keeps the bootstrap independently still runs it with the data line, and
+//! then trusts nothing the hub serves.
 
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -111,8 +125,30 @@ pub async fn versions(app: &App) -> serde_json::Value {
         "checked": p.checked,
         "linux_latest": p.linux,
         "linux_relay": pin().map(|p| p.version),
+        "linux_bootstrap": bootstrap().map(|_| BOOTSTRAP_SHA256),
         "windows_latest": p.windows,
     })
+}
+
+// ---- Phase 11.1.1: the bootstrap the one-command installation runs ----
+
+const BOOTSTRAP: &[u8] = include_bytes!("../custom-linux-bootstrap.sh");
+/// `custom-linux-bootstrap.sh`'s SHA-256, written into every installation
+/// command. Changed only together with the file, after review.
+pub const BOOTSTRAP_SHA256: &str = "55e5e4abd9411b1c4c0a6f52e0f660497abda25c73720ca584f58f0eb9d67a04";
+
+/// The bundled bootstrap, if it hashes as recorded; otherwise nothing is
+/// served and the panel offers no command.
+pub fn bootstrap() -> Option<&'static [u8]> {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ok = *OK.get_or_init(|| {
+        let ok = sha256_hex(BOOTSTRAP) == BOOTSTRAP_SHA256;
+        if !ok {
+            tracing::error!("the bundled custom Linux bootstrap does not match its record; not serving it");
+        }
+        ok
+    });
+    ok.then_some(BOOTSTRAP)
 }
 
 const REPO: &str = "AlanWalkBill123/agent";
@@ -215,6 +251,12 @@ fn url(app: &App, tag: &str, file: &str) -> String {
 
 /// `GET /agent/custom/{file}`.
 pub async fn relay(State(app): State<Shared>, Path(file): Path<String>) -> Response {
+    if file == "bootstrap.sh" {
+        return match bootstrap() {
+            Some(b) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], b).into_response(),
+            None => api::answer(StatusCode::NOT_FOUND, "this hub's bundled bootstrap failed its check"),
+        };
+    }
     let Some((arch, kind)) = classify(&file) else {
         return api::answer(StatusCode::NOT_FOUND, "unknown file");
     };
@@ -355,6 +397,19 @@ mod tests {
         );
         assert!(parse_pin(&format!("1.3.0 custom-linux-v1.3.0 {x} {x}")).is_none());
         assert!(parse_pin(&format!("1.3.0.1 custom-linux-v1.3.0.1 {x}")).is_none());
+    }
+
+    #[test]
+    fn the_bundled_bootstrap_is_the_reviewed_one() {
+        let b = bootstrap().expect("custom-linux-bootstrap.sh matches BOOTSTRAP_SHA256");
+        let text = std::str::from_utf8(b).unwrap();
+        // The owner's file as published: a here-document for a pasted `sh -s`,
+        // whose inner lines the installation command runs.
+        assert!(text.starts_with("sh -s <<'MONITOR_ENHANCED'\n"));
+        assert!(text.ends_with("\nMONITOR_ENHANCED\n"));
+        assert!(text.contains("c826f2eb00a37af989a771107b9675b4680e96d3deb7b73ae778b2d3fd724eda"));
+        assert!(text.contains("c3c7c89d2a70568585d3a52cbcc72a070f30711a8a51ef4804abfd9cc4212a25"));
+        assert!(!text.contains('\t'), "spaces only");
     }
 
     #[test]

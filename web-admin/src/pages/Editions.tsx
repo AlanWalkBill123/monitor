@@ -15,7 +15,14 @@ import {
 } from "@/lib/editions"
 
 /** `/api/version`'s `fork_agents`: the fork's own published editions. */
-export type ForkAgents = { checked: boolean; linux_latest: string; linux_relay: string | null; windows_latest: string }
+export type ForkAgents = {
+  checked: boolean
+  linux_latest: string
+  linux_relay: string | null
+  /** SHA-256 of the bootstrap this hub bundles (Phase 11.1.1); absent from older hubs or if it failed its check. */
+  linux_bootstrap?: string | null
+  windows_latest: string
+}
 
 const DOCS = "https://github.com/AlanWalkBill123/agent/blob/custom/custom/LINUX.md#linux-增强版引导脚本"
 
@@ -90,22 +97,39 @@ export function EnhancedInstallNotes() {
   )
 }
 
-/** Under the 增强版 line: how it is used, and what is not the hub's to provide. */
-export function EnhancedSteps() {
+/**
+ * Under the 增强版 command: what it runs and what it trusts, and, collapsed, the
+ * independent method -- the owner's own bootstrap with the line alone.
+ */
+export function EnhancedSteps({ line }: { line: string }) {
   return (
     <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
       <p>
-        在 VPS 上以 root 运行你自己保存的<span className="font-medium text-foreground">「Linux 增强版引导脚本」</span>，按提示粘贴上面这一行。
-        这一行只是参数，不会被当作命令执行：引导脚本先用它自带的公钥校验发布的签名和文件，全部通过后才运行安装器。
+        以 root 在 VPS 上粘贴执行即可。命令从这个 hub 取得 Linux 增强版引导脚本、核对它的 SHA-256 后运行；引导脚本用自带的公钥校验发布的签名和文件，全部通过后才运行安装器。节点需要 curl 和 OpenSSL 3。
       </p>
       <p>
-        引导脚本不由面板提供：第一次使用时从 agent 仓库取得，核对其中两个公钥指纹与你自己的密钥记录一致后保存（例如存为 Termius 片段），以后每台机器都用它。
-        节点需要 curl 和 OpenSSL 3。
-        <a className="ml-1 underline underline-offset-2 hover:text-foreground" href={DOCS} target="_blank" rel="noreferrer">说明</a>
+        与官方 agent 的安装命令一样，这条命令信任这个 hub：hub 本身被入侵时，它不能提供保护。
       </p>
       <p>
         在机器上关闭或开启采集：<code>sh /opt/monitor/custom/current/install-custom.sh --exposure off</code>（或 <code>on</code>）。
       </p>
+      <details className="group pt-1">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 outline-none [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="size-4 transition-transform group-open:rotate-90" />
+          独立可信安装
+        </summary>
+        <div className="mt-2 space-y-2">
+          <p>
+            不依赖 hub 的安装：以 root 运行你自己保存的<span className="font-medium text-foreground">「Linux 增强版引导脚本」</span>，按提示粘贴下面这一行。
+            这一行只是参数，不会被当作命令执行；引导脚本和其中的公钥都来自你自己，hub 提供的内容都要经过它们校验。
+          </p>
+          {line && <CopyCommand command={line} label="复制参数" />}
+          <p>
+            引导脚本不由面板提供：第一次使用时从 agent 仓库取得，核对其中两个公钥指纹与你自己的密钥记录一致后保存（例如存为 Termius 片段），以后每台机器都用它。
+            <a className="ml-1 underline underline-offset-2 hover:text-foreground" href={DOCS} target="_blank" rel="noreferrer">说明</a>
+          </p>
+        </div>
+      </details>
     </div>
   )
 }

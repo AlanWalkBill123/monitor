@@ -215,9 +215,29 @@ the workflow's.
   → 增强版, update, up-to-date update, collection off kept. Run it on every
   upstream sync branch: it is the contract between upstream's `install.sh`
   and the custom flow.
-- **The bootstrap** (agent `scripts/custom-linux/bootstrap.sh`) is the
-  owner's, never served or displayed by the hub; the panel shows only the
-  data line it reads.
+- **One command (Phase 11.1.1).** The 增强版 tab shows one installation
+  command, like the official tab. The hub bundles the owner-reviewed
+  bootstrap byte for byte (`custom-linux-bootstrap.sh`, the agent's
+  `scripts/custom-linux/bootstrap.sh` at the pinned release's commit;
+  `BOOTSTRAP_SHA256` in `src/custom_agent.rs`) and serves it at
+  `/agent/custom/bootstrap.sh`. The command downloads it, checks that SHA-256,
+  and runs its inner lines with the data line as the argument; the bootstrap
+  then verifies the signed release exactly as before. **It trusts the hub,**
+  as `install.sh` does: a compromised hub could serve another bootstrap and
+  write its hash into the command. The independent method -- the owner's own
+  saved bootstrap with the data line alone -- stays in the dialog, collapsed,
+  under 独立可信安装.
+  - Updating the bootstrap (a new agent release that changes it): copy the
+    file from the agent tag into `custom-linux-bootstrap.sh`, update
+    `BOOTSTRAP_SHA256` and the hub tests together, after review.
+    custom-build refuses a bundled file that differs from the agent's at the
+    pinned commit.
+  - `scripts/custom-oneclick-e2e.sh` (custom-ci job `oneclick`) runs the
+    command with the owner-signed releases: fresh install and repeat without
+    GitHub, collection off kept, tampered bootstrap, signature, binary and
+    installer and missing files refused, 增强版 → official → (failed start
+    rolled back) → 增强版, the GitHub source, 1.3.0.1 → pinned version, the
+    text the real dialog copies run verbatim, and BusyBox ash.
 
 The hub never bundles an unreleased or unverified agent. Release builds only
 take `windows-agent.pin`. Test builds (`--artifact`, `WINDOWS_AGENT_TEST_BUILD`)

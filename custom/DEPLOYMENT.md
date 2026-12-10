@@ -308,6 +308,16 @@ settings.
   An exposure history row custom.9 wrote for an edition switch reads in
   custom.8 as a 采集关闭/开启 record.
 
+- `v1.6.0-custom.9` → `v1.6.0-custom.10` (one-command 增强版 installation,
+  Phase 11.1.1) is a drop-in image change, with the same schema (15) and the
+  same pinned agents (custom Linux 1.3.0.2, Windows 1.3.0.2):
+  - The 「Linux 增强版」 tab shows an installation command instead of a data
+    line; it serves the bundled bootstrap at `/agent/custom/bootstrap.sh`.
+    Nothing changes on any node because the hub is upgraded.
+  - No new `setting` row.
+- **Rolling back from custom.10 to custom.9:** change the image in place.
+  Nodes are unaffected; custom.9 shows the data line again.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

@@ -147,3 +147,31 @@ jobs:
         run: |
           [ -f agent-src/scripts/custom-linux/bootstrap.sh ] || exit 0
           sudo scripts/custom-lifecycle-e2e.sh target/debug/monitor-hub agent-src "$RUNNER_TEMP/work" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Enhanced fork (Phase 11.1.1): the 「Linux 增强版」 installation command with
+  # the owner-signed releases themselves -- the pinned release through this
+  # hub's relay (nodes without GitHub) and from GitHub, the bundled bootstrap,
+  # the published 1.3.0.1 for the migration -- including the text the real
+  # dialog copies, run verbatim. Installs a system service, so on its own runner.
+  oneclick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/theme.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web-admin/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web-admin
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
+      - run: cargo build
+      - name: One-command installation end to end (production releases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo env "PATH=$PATH" "GH_TOKEN=$GH_TOKEN" scripts/custom-oneclick-e2e.sh target/debug/monitor-hub | tee -a "$GITHUB_STEP_SUMMARY"

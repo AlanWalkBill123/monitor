@@ -14,7 +14,7 @@ import { installCommand, registerCommand } from "@/lib/commands"
 import { windowsInstallCommand } from "@/lib/windows"
 import { useVersions } from "@/pages/Update"
 import { WindowsInstallNotes } from "@/pages/Windows"
-import { type Edition, editionOf, enhancedInstallLine, initialTab, type Source } from "@/lib/editions"
+import { type Edition, editionOf, enhancedInstallCommand, enhancedInstallLine, initialTab, type Source } from "@/lib/editions"
 import {
   defaultSource, EditionPicker, EnhancedInstallNotes, EnhancedSteps, LinuxInstallNote, preferredEdition, rememberEdition,
   SourcePicker, sourceVersion, useHellos,
@@ -287,6 +287,10 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
     return () => { live = false }
   }, [node.id])
 
+  // The 增强版 tab's data line, for the independent method under its command.
+  const line = token && iface.valid && platform === "enhanced"
+    ? enhancedInstallLine(site, token, source, sourceVersion(fork, source), interval.flag, iface.flag)
+    : ""
   const command = !token
     ? ""
     : platform === "windows"
@@ -294,11 +298,13 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
       : !iface.valid
         ? ""
         : platform === "enhanced"
-          ? enhancedInstallLine(site, token, source, sourceVersion(fork, source), interval.flag, iface.flag)
+          ? enhancedInstallCommand(site, token, source, sourceVersion(fork, source), fork?.linux_bootstrap ?? "", interval.flag, iface.flag)
           : installCommand(site, token, interval.flag, iface.flag)
   const placeholder = !token
     ? unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
-    : !iface.valid ? "网卡名有误，改正后显示命令" : platform === "enhanced" ? "没有可安装的增强版版本" : ""
+    : !iface.valid ? "网卡名有误，改正后显示命令" : platform === "enhanced"
+      ? fork && !fork.linux_bootstrap ? "这个 hub 没有可用的引导脚本，请用下方「独立可信安装」" : "没有可安装的增强版版本"
+      : ""
 
   async function rotate() {
     setRotating(true)
@@ -338,11 +344,11 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
             {platform === "enhanced" && <SourcePicker fork={fork} value={source} onPick={setSource} />}
           </section>
           <section className="space-y-2 border-t pt-5">
-            <h3 className="text-sm font-medium">{platform === "enhanced" ? "安装参数" : "安装命令"}</h3>
+            <h3 className="text-sm font-medium">安装命令</h3>
             <Command className={`max-h-40 min-h-24 ${command ? "" : "text-muted-foreground"}`}>
               {command || placeholder}
             </Command>
-            {platform === "enhanced" && <EnhancedSteps />}
+            {platform === "enhanced" && <EnhancedSteps line={line} />}
             {platform === "linux" && <LinuxInstallNote />}
           </section>
           <OptionRow title="换发凭证" hint="旧凭证立即作废，agent 掉线，需用新命令重装">
