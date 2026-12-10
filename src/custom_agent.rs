@@ -335,15 +335,15 @@ mod tests {
 
     #[test]
     fn the_pin_file_is_strict_and_empty_means_none() {
-        // The pinned release: custom-linux-v1.3.0.1, by the SHA-256 of each
+        // The pinned release: custom-linux-v1.3.0.2, by the SHA-256 of each
         // published manifest.
         let p = pin().expect("custom-linux-agent.pin names a release");
-        assert_eq!(p.tag, format!("custom-linux-v{}", p.version));
+        assert_eq!((p.version.as_str(), p.tag.as_str()), ("1.3.0.2", "custom-linux-v1.3.0.2"));
         assert_eq!(
             p.manifests,
             [
-                "4b0f9f11bd0f4f5913da5dccdcbb00d47d073b40febcc800b95ca19dd3db359f".to_owned(),
-                "ec0bc9e43a6130e14972c8992edb64d813a8bf6477d333b9dea54c4379151803".to_owned()
+                "efa3f8aca25c26ffdacf708afc9c14d5719ddc134d9784ce83cd659adc3b07e7".to_owned(),
+                "64a5ee03f021cc5e84b8676e2f332dfab1e2e3174edda9f85aab48c83bdcdfe5".to_owned()
             ]
         );
         let x = "a".repeat(64);
