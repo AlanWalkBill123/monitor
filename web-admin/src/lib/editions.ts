@@ -80,8 +80,8 @@ export const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
  *
  * Everything runs under `sh -c`, whatever the root shell: the bootstrap is read
  * whole before the check, and nothing is left in the shell afterwards. The
- * program holds no single quote, and the line is passed as an argument, never
- * as program text.
+ * program holds no single quote, and the download address and the line are
+ * single-quoted words, never program text.
  */
 export function enhancedCommand(server: string, token: string, source: Source, version: string, bootstrapSha256: string,
   interval?: number, iface?: string): string {
@@ -90,7 +90,8 @@ export function enhancedCommand(server: string, token: string, source: Source, v
   const check = `b=$(cat) && [ "$(printf "%s\\n" "$b" | sha256sum | cut -d" " -f1)" = ${bootstrapSha256} ] || `
     + `{ echo "monitor-enhanced: 引导脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
     + `printf "%s\\n" "$b" | sed "1d;\\$d" | sh -s -- "$1"`
-  return `curl -fsSL ${server}/agent/custom/bootstrap.sh | sh -c ${shellQuote(check)} sh ${shellQuote(line)}`
+  // The address is quoted too: a URL host may hold `$`, `(`, `;`, `&` or a quote.
+  return `curl -fsSL ${shellQuote(`${server}/agent/custom/bootstrap.sh`)} | sh -c ${shellQuote(check)} sh ${shellQuote(line)}`
 }
 
 export function enhancedInstallCommand(site: string, token: string, source: Source, version: string, bootstrapSha256: string,

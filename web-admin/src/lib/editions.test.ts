@@ -36,7 +36,7 @@ assert.doesNotMatch(enhancedInstallLine(site, token, "hub", "1.3.0.2"), /exposur
 const sha = "55e5e4abd9411b1c4c0a6f52e0f660497abda25c73720ca584f58f0eb9d67a04"
 const cmd = enhancedInstallCommand(site, token, "hub", "1.3.0.2", sha)
 assert.equal(cmd,
-  "curl -fsSL https://monitor.example.com/agent/custom/bootstrap.sh | sh -c "
+  "curl -fsSL 'https://monitor.example.com/agent/custom/bootstrap.sh' | sh -c "
   + `'b=$(cat) && [ "$(printf "%s\\n" "$b" | sha256sum | cut -d" " -f1)" = ${sha} ] || `
   + `{ echo "monitor-enhanced: 引导脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
   + `printf "%s\\n" "$b" | sed "1d;\\$d" | sh -s -- "$1"' sh `
@@ -51,6 +51,11 @@ assert.equal(enhancedInstallCommand(site, token, "hub", "", sha), "")
 assert.equal(shellQuote("a'b"), `'a'\\''b'`)
 assert.equal(enhancedCommand("https://h.example", "x'$(reboot)", "hub", "1.3.0.2", sha).split("sh 'monitor-enhanced")[1],
   ` server=https://h.example token=x'\\''$(reboot) source=hub version=1.3.0.2'`, "anything odd stays one quoted word")
+// A URL host may hold shell syntax, and provisioningSite lets it through: the address is one quoted word too.
+for (const host of ["a$(reboot).example.com", "a`reboot`.example.com", "a;reboot;.example.com", "a&reboot&.example.com", "a'b.example.com"]) {
+  const c = enhancedInstallCommand(`https://${host}`, token, "hub", "1.3.0.2", sha)
+  assert.ok(c.startsWith(`curl -fsSL ${shellQuote(`https://${host}/agent/custom/bootstrap.sh`)} | sh -c '`), host)
+}
 
 // Update commands: one per edition, none switches editions.
 assert.equal(enhancedUpgradeCommand("hub", "1.3.0.2"),

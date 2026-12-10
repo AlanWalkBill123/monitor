@@ -221,7 +221,9 @@ the workflow's.
   `scripts/custom-linux/bootstrap.sh` at the pinned release's commit;
   `BOOTSTRAP_SHA256` in `src/custom_agent.rs`) and serves it at
   `/agent/custom/bootstrap.sh`. The command downloads it, checks that SHA-256,
-  and runs its inner lines with the data line as the argument; the bootstrap
+  and runs its inner lines with the data line as the argument (the download
+  address and the line are single-quoted words, so nothing in a `--site` host
+  or a token is shell syntax); the bootstrap
   then verifies the signed release exactly as before. **It trusts the hub,**
   as `install.sh` does: a compromised hub could serve another bootstrap and
   write its hash into the command. The independent method -- the owner's own
@@ -382,6 +384,26 @@ Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
 - **Release candidates.** The sync branch is the release candidate: its
   workflow runs hold the test artifacts. It does not build release artifacts;
   `custom-release` does that at release time.
+
+## Pending for the next agent release
+
+Recorded at custom-v1.6.0.10 (2026-12-10). Neither justifies an agent release
+on its own; fold both into the next one, which needs the owner's signature as
+always. Then update `custom-linux-bootstrap.sh` here if the bootstrap changes
+(see "One command" above).
+
+1. **The installer's closing status block describes the machine as it was
+   before the change.** The signed 1.3.0.2 `install-custom.sh` prints it from
+   the state read at the start: a fresh install shows "agent: not installed /
+   exposure: not collected by this edition", an upgrade from 1.3.0.1 shows
+   1.3.0.1. What is installed is correct, as the line before it says. The one
+   command makes this output visible to every installer, so re-read the state
+   before printing it.
+2. **Agent documentation predates the one command.** The bootstrap's header
+   comment says never to take it from the hub, which remains true only for
+   the independent method; the agent's `custom/LINUX.md` describes only the
+   data-line flow. Describe both: the hub's one command (trusts the hub) and
+   the independent bootstrap (does not).
 
 ## Verification record (Phase 6, 2026-12-02)
 
