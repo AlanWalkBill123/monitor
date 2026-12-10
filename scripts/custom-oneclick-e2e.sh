@@ -45,7 +45,10 @@ cleanup() {
 		for log in hub proxy tls chrome; do [ -f "$DIR/$log.log" ] && { echo "--- $log.log" >&2; tail -n 40 "$DIR/$log.log" >&2; }; done
 		journalctl -u monitor-agent -n 30 --no-pager >&2 || true
 	fi
-	rm -rf "$DIR"
+	# Started here, so waited for; Chrome's own children may still be
+	# closing its profile, hence one retry.
+	for pid in $PIDS; do wait "$pid" 2>/dev/null || true; done
+	rm -rf "$DIR" 2>/dev/null || { sleep 3; rm -rf "$DIR"; }
 }
 trap cleanup EXIT
 fail() {
@@ -54,6 +57,13 @@ fail() {
 	exit 1
 }
 pass() { echo "PASS  $*"; }
+# The terminal output of the last run, token masked, as an administrator sees it.
+transcript() {
+	echo "----- $1"
+	echo "# $(sed "s/$TOKEN/<token>/g" "$DIR/cmd")"
+	sed "s/$TOKEN/<token>/g" "$DIR/out"
+	echo "----- exit $rc"
+}
 wait_for() {
 	what=$1 limit=$2
 	shift 2
@@ -69,6 +79,7 @@ expect() {
 	want=$1 what=$2
 	shift 2
 	rc=0
+	eval "printf '%s\n' \"\${$#}\"" >"$DIR/cmd"
 	"$@" >"$DIR/out" 2>&1 || rc=$?
 	[ "$rc" = "$want" ] || { sed "s/$TOKEN/<token>/g" "$DIR/out"; fail "$what: exit $rc, expected $want"; }
 }
@@ -189,6 +200,7 @@ wait_for "the first collection" 90 state_is ok
 one_node
 no_token_left
 BASE=$(admin GET "/api/exposure/$ID" | jq -c '[.baseline[].key] | sort')
+transcript "fresh machine, GitHub unreachable, the 增强版 command pasted once"
 pass "fresh install from one command, GitHub unreachable: signed $RELAY verified, connected, exposure collected, one node"
 
 # 2. The same command again: nothing to do, nothing restarted.
@@ -253,6 +265,7 @@ grep -qx 'MONITOR_EXPOSURE=1' "$ENVF" || fail "exposure not on"
 wait_for "collection after the switch" 90 state_is ok
 [ "$(admin GET "/api/exposure/$ID" | jq -c '[.baseline[].key] | sort')" = "$BASE" ] || fail "baseline changed"
 one_node
+transcript "official agent, the 增强版 command pasted once"
 pass "「Linux 增强版」 command on the official agent: replaced, connected, collection on, same baseline"
 
 # 8. The GitHub source.
@@ -274,6 +287,7 @@ expect 0 "1.3.0.1 installer" sh "$L/install-custom.sh" --first-install --trust-k
 grep -qx 'MONITOR_EXPOSURE=1' "$ENVF" || fail "1.3.0.1: exposure not on"
 expect 0 "1.3.0.1 -> $RELAY" nogithub sh -c "$HUBCMD"
 grep -q '本机已安装的增强版 agent 也已校验此发布' "$DIR/out" || fail "the installed 1.3.0.1 agent did not verify"
+transcript "custom Linux 1.3.0.1 node, the 增强版 command pasted once"
 [ "$(version)" = "$RELAY custom-linux" ] || fail "installed $(version)"
 grep -qx 'MONITOR_EXPOSURE=1' "$ENVF" || fail "exposure changed"
 [ "$(sed -n 's/^version //p' "$KEEP/previous/monitor-agent-custom-$(uname -m).manifest")" = 1.3.0.1 ] || fail "1.3.0.1 not kept for rollback"
@@ -325,6 +339,7 @@ grep -qx 'MONITOR_EXPOSURE=1' "$ENVF" || fail "exposure not on"
 grep -qx "MONITOR_SERVER=$SITE" "$ENVF" || fail "server not recorded"
 systemctl is-active -q monitor-agent || fail "not running"
 no_token_left
+transcript "fresh machine: the text the dialog's 复制 put on the clipboard, pasted as is"
 pass "the text the dialog's 「复制」 copies, pasted as is on a fresh machine without GitHub: verified and installed (exit 3: test CA not in the agent's roots)"
 
 # 11. BusyBox ash (Alpine): the same command, up to the verified installer.
