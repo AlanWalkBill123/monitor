@@ -1,5 +1,5 @@
 # Enhanced fork (Phase 12): Docker port isolation of the AI listener
-# (custom/AI.md, "Docker 与防火墙"). Manual only. Disposable runners and a
+# (custom/AI.md, "Docker 与防火墙"). Manual, or a push to an AI feature branch. Disposable runners and a
 # throwaway VM; nothing is published, no secret is used, no production host is
 # touched.
 #
@@ -14,6 +14,17 @@ name: custom-ai-isolation
 
 on:
   workflow_dispatch:
+  # A workflow can be dispatched only once it is on the default branch; until
+  # then, and on later AI feature branches, a push that changes what it tests
+  # runs it.
+  push:
+    branches: ["feat/ai-*"]
+    paths:
+      - ".github/workflows/custom-ai-isolation.yml"
+      - "scripts/custom-ai-*.sh"
+      - "custom/ai-firewall/**"
+      - "src/ai/**"
+      - "src/main.rs"
 
 permissions:
   contents: read
