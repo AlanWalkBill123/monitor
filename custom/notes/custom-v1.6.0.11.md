@@ -20,6 +20,13 @@ Eleventh enhanced Monitor Hub release, still based on upstream **monitor-probe/m
 - **Trust.** Like the official installation command, this command trusts the hub. For a fresh install or a switch from the official agent, the hub-pinned manifest hash is the anchor; CI verifies it against the owner's signature and build provenance before a hub is released. A hub compromised at run time could serve another script and hash, and the command does not protect against that. On a machine that already runs 增强版, the installed agent's verdict comes first.
 - **Independent method.** It stays under **独立可信安装**, unchanged: your own saved bootstrap with the parameter line. It still needs OpenSSL 3. On older systems, verify the manifest on another machine and run the installer with `--manifest-sha256`.
 
+## Compatibility
+
+- **Needs only** root, `curl`, `sha256sum` and standard system tools, plus the system CA certificate store. TLS is verified as usual on every system; nothing disables or weakens it.
+- **Works on** systems whose OpenSSL is older than 3 (Ubuntu 20.04, Debian 11) and on systems with no `openssl` at all (minimal Debian, Alpine), with systemd or OpenRC, on x86_64 and aarch64.
+- **Refuses to start** if `/opt/monitor` is a symbolic link, or if `/`, `/opt` or `/opt/monitor` is not owned by root or can be written by others (root-owned directories with the sticky bit are accepted). The message names the directory. Nothing is changed.
+- **Commands copied from custom.10** still work where OpenSSL 3 is present: `/agent/custom/bootstrap.sh` is still served, unchanged. On older systems, copy the command again from this hub.
+
 ## Known issues (fixed in the next agent release)
 
 - After a successful install, the signed 1.3.0.2 installer's closing status block describes the machine as it was before the change. The installation itself is correct.
@@ -43,6 +50,14 @@ Eleventh enhanced Monitor Hub release, still based on upstream **monitor-probe/m
   - no downgrade;
   - the text the real dialog copies, pasted verbatim.
 - custom-build: binaries and images for amd64 and arm64, and each pinned manifest verified against the owner's signature and provenance.
+
+## Test limitations
+
+- Ubuntu 24.04 ran on real virtual machines (GitHub-hosted runners, x86_64 and aarch64). Ubuntu 20.04, Debian 11, Debian 12 without OpenSSL, and Alpine ran in privileged containers with their own init, on the runner's kernel. They test each system's tools, shell, curl, CA store and init, not a full VM. No real Ubuntu 20.04 or Debian 11 VM was available.
+- Debian 11's packages came from archive.debian.org, because its support has ended.
+- The case where an installed agent refuses the release used a stand-in for the installed binary, because no signed release exists that 1.3.0.2 would refuse. The trace shows that nothing downloaded ran.
+- The verbatim copy of the real dialog's command installed and started the agent, but the hub could not see it connect: the test hub used a test certificate authority, which the agent's built-in trust roots do not include. Every other case confirmed the connection in the hub.
+- The independent method was not changed and still needs OpenSSL 3.
 
 ## Agents in this release (unchanged from custom.9 and custom.10)
 
