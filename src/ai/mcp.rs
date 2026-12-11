@@ -132,6 +132,8 @@ const TOOLS: [Spec; 9] = [
                 "range": range_schema("7d"),
                 "target_id": { "type": "integer", "minimum": 1 },
                 "node_id": node_id(),
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+                "cursor": { "type": "string", "maxLength": 200 },
             }))
         },
     },
@@ -203,6 +205,7 @@ fn qerr_text(e: &QErr) -> String {
         QErr::Scope(s) => format!("this credential lacks the scope {}", s.name()),
         QErr::Bad(m) => (*m).into(),
         QErr::Busy(s) => format!("history queries are busy; retry in {s} s"),
+        QErr::Rate(s) => format!("history queries are limited per credential; retry in {s} s"),
         QErr::Internal => "the query failed".into(),
     }
 }
@@ -293,13 +296,16 @@ fn plan(name: &str, raw: Option<Map<String, Value>>, g: &Grant) -> Result<(Job, 
             (Box::new(move |app| query::resources(app, &g, range, id, heat, page)), true, args)
         }
         "get_network_analysis" => {
-            let a = Args::new(raw, &["range", "target_id", "node_id"])?;
+            let a = Args::new(raw, &["range", "target_id", "node_id", "limit", "cursor"])?;
             let range = query::range(a.string("range", 4)?.as_deref(), "7d")
                 .map_err(|_| "range must be 24h, 7d, 30d or 90d")?;
             let target = a.int("target_id", 1, i64::MAX)?;
             let id = node(&a)?;
+            let limit = a.int("limit", 1, 200)?.map(|l| l as u32);
+            let page = Page::new(limit, a.string("cursor", 200)?.as_deref(), 50, 200)
+                .map_err(|_| "invalid cursor")?;
             let args = format!("range={range}{}", target.map_or(String::new(), |t| format!(" target={t}")));
-            (Box::new(move |app| query::network(app, &g, range, target, id)), target.is_some(), args)
+            (Box::new(move |app| query::network(app, &g, range, target, id, page)), target.is_some(), args)
         }
         "get_exposure" => {
             let a = Args::new(raw, &["node_id", "include_changes", "since_days", "limit"])?;
@@ -390,7 +396,7 @@ impl ServerHandler for Mcp {
             match query::history_admit(&self.app, &g).await {
                 Ok(p) => Some(p),
                 Err(e) => {
-                    mark("busy", &args, 0);
+                    mark(if matches!(e, QErr::Rate(_)) { "rate" } else { "busy" }, &args, 0);
                     return Ok(failed(&qerr_text(&e)).into());
                 }
             }

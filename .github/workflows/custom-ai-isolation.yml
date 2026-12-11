@@ -203,7 +203,8 @@ jobs:
         run: |
           $S 'sudo systemctl reboot' || true
           sleep 20
-          for _ in $(seq 60); do $S true && break; sleep 5; done
+          for _ in $(seq 120); do $S true && break; sleep 5; done
+          $S true || { echo "::error::the guest did not come back"; tail -60 serial.log; exit 1; }
           $S 'cd kit && T=scripts/custom-ai-isolation-test.sh &&
               fw=$(systemctl show -p ActiveEnterTimestampMonotonic --value monitor-ai-firewall) &&
               dk=$(systemctl show -p ExecMainStartTimestampMonotonic --value docker) &&
@@ -218,7 +219,8 @@ jobs:
           $S 'sudo sed -i "s/AI_FW_MODE=auto/AI_FW_MODE=docker-user/" /etc/systemd/system/monitor-ai-firewall.service &&
               sudo /usr/local/sbin/monitor-ai-firewall.sh remove && sudo systemctl daemon-reload && sudo systemctl reboot' || true
           sleep 20
-          for _ in $(seq 60); do $S true && break; sleep 5; done
+          for _ in $(seq 120); do $S true && break; sleep 5; done
+          $S true || { echo "::error::the guest did not come back"; tail -60 serial.log; exit 1; }
           $S 'cd kit && T=scripts/custom-ai-isolation-test.sh &&
               fw=$(systemctl show -p ActiveEnterTimestampMonotonic --value monitor-ai-firewall) &&
               dk=$(systemctl show -p ExecMainStartTimestampMonotonic --value docker) &&

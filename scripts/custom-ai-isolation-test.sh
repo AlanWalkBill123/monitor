@@ -51,6 +51,17 @@ setup() {
 	# without it (measured: "IPv6 global forwarding is disabled"); the
 	# iptables backend enables it itself.
 	sudo sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv6.conf.default.forwarding=1
+	if [ "$backend" = nftables ]; then
+		# A host switched from the iptables backend keeps what that backend
+		# left in iptables' filter table, FORWARD policy DROP included, and
+		# every forwarded packet must pass both. A host set up for the
+		# nftables backend has none of it: reset to that, so the probes test
+		# Docker's nftables rules and ours, not the leftovers.
+		for t in iptables ip6tables; do
+			sudo "$t" -w -P FORWARD ACCEPT
+			sudo "$t" -w -F FORWARD
+		done
+	fi
 	log "dockerd $(dockerd --version 2>/dev/null | cut -d, -f1 | awk '{print $3}'): $(tr -d '\n\t' </etc/docker/daemon.json)"
 	if ! sudo systemctl restart docker; then
 		log "Docker did not start with this configuration:"

@@ -41,6 +41,8 @@ pub enum QErr {
     Bad(&'static str),
     /// Try again after this many seconds.
     Busy(u64),
+    /// The credential's own rate: 429, after this many seconds.
+    Rate(u64),
     Internal,
 }
 
@@ -414,7 +416,7 @@ pub async fn history_admit(app: &App, g: &Grant) -> Result<tokio::sync::Semaphor
     app.ai
         .limits
         .take(&format!("{}#history", g.cred), per_min, (per_min / 4).clamp(3, 15), Instant::now())
-        .map_err(QErr::Busy)?;
+        .map_err(QErr::Rate)?;
     if crate::inspect::JOB.try_lock().is_err() {
         return Err(QErr::Busy(10));
     }
@@ -622,7 +624,14 @@ fn net_stats(s: &crate::network::NetStats) -> Value {
 
 /// Network statistics for one target across the granted nodes probing it
 /// (or one of them). Without a target: the targets.
-pub fn network(app: &App, g: &Grant, range: &'static str, target: Option<i64>, only: Option<i64>) -> Q {
+pub fn network(
+    app: &App,
+    g: &Grant,
+    range: &'static str,
+    target: Option<i64>,
+    only: Option<i64>,
+    page: Page,
+) -> Q {
     need(g, Scope::Network)?;
     let Some(target) = target else { return network_targets(app, g) };
     let v = View::read(app, g)?;
@@ -637,7 +646,10 @@ pub fn network(app: &App, g: &Grant, range: &'static str, target: Option<i64>, o
     let series = crate::network::series_view(app, std::slice::from_ref(&task), v.now).get(&task.id).copied();
     let ids = v.ids();
     let mut out = Vec::new();
-    for node in task.nodes.iter().filter(|n| ids.contains(n) && only.is_none_or(|o| o == **n)) {
+    let probing: Vec<i64> =
+        task.nodes.iter().copied().filter(|n| ids.contains(n) && only.is_none_or(|o| o == *n)).collect();
+    let (slice, next) = page.apply(&probing)?;
+    for node in slice {
         let n = v.node(*node)?;
         let r = cached(&app.ai.cache.net, (task.id, *node, range), range, || {
             Ok(crate::network::analyse(app, *node, task.id, task.interval, series, &w, &zone, &c, false)?.0)
@@ -662,6 +674,8 @@ pub fn network(app: &App, g: &Grant, range: &'static str, target: Option<i64>, o
         "target": { "id": task.id, "name": clean(&task.name, 60), "interval_s": task.interval,
                     "address": if addresses { Value::String(task.target.clone()) } else { withheld(Scope::Addresses) } },
         "nodes": out,
+        "total": probing.len(),
+        "next_cursor": next,
     }))
 }
 
@@ -1132,7 +1146,7 @@ pub fn export(app: &App, g: &Grant, sections: &[String], range: &'static str) ->
                 let v = View::read(app, g)?;
                 let list = tasks_for(app, &v)?
                     .iter()
-                    .map(|t| network(app, g, range, Some(t.id), None))
+                    .map(|t| network(app, g, range, Some(t.id), None, Page { limit: 10_000, offset: 0 }))
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(Value::Array(list))
             })(),

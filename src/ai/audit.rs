@@ -78,7 +78,7 @@ pub struct CredStats {
 pub struct Audit {
     pub ring: VecDeque<Event>,
     unflushed: Vec<Event>,
-    /// Unknown-token and lockout refusals by (`reason|address`, minute).
+    /// Unknown-token, lockout and rate refusals by (`reason|address|credential|name`, minute).
     unknown: BTreeMap<(String, i64), u32>,
     pub stats: BTreeMap<String, CredStats>,
     stats_dirty: bool,
@@ -111,8 +111,13 @@ impl Audit {
             }
             self.stats_dirty = true;
         }
-        if e.reason == "unknown_token" || e.reason == "lockout" {
-            *self.unknown.entry((format!("{}|{}", e.reason, e.ip), e.at / 60)).or_default() += 1;
+        // Floods are folded into one line per address (and credential) and
+        // minute, so a client hammering past its limit cannot fill the log.
+        if matches!(e.reason.as_str(), "unknown_token" | "lockout" | "rate") {
+            *self
+                .unknown
+                .entry((format!("{}|{}|{}|{}", e.reason, e.ip, e.cred, e.name), e.at / 60))
+                .or_default() += 1;
             return;
         }
         self.push(e);
@@ -134,13 +139,17 @@ impl Audit {
         let done: Vec<(String, i64)> = self.unknown.keys().filter(|(_, m)| *m < now / 60).cloned().collect();
         for k in done {
             if let Some(n) = self.unknown.remove(&k) {
-                let (reason, ip) = k.0.split_once('|').unwrap_or(("unknown_token", ""));
+                let mut parts = k.0.splitn(4, '|');
+                let mut next = || parts.next().unwrap_or("").to_owned();
+                let (reason, ip, cred, name) = (next(), next(), next(), next());
                 self.push(Event {
                     at: k.1 * 60,
+                    cred,
+                    name,
                     op: "*".into(),
-                    status: if reason == "lockout" { 429 } else { 401 },
-                    reason: reason.into(),
-                    ip: ip.into(),
+                    status: if reason == "unknown_token" { 401 } else { 429 },
+                    reason,
+                    ip,
                     count: n,
                     ..Default::default()
                 });

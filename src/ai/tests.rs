@@ -1315,3 +1315,47 @@ fn a_new_file_with_a_reused_inode_is_still_another_file() {
     let (ino2, born2) = grant::identity_of(&f);
     assert_ne!(born2, born, "a new file is born anew, whatever inode it gets (inode {ino} -> {ino2})");
 }
+
+/// Network results are paged by node, like the other multi-node replies, and
+/// the per-credential history rate answers 429, not 503.
+#[tokio::test]
+async fn network_pages_by_node_and_history_rate_is_429() {
+    let h = hub();
+    let (_, s) = issue(&h.app, all_nodes(), &EVERYTHING);
+    let t = h
+        .app
+        .db
+        .save_ping_task(&crate::db::PingTask {
+            name: "probe".into(),
+            target: "192.0.2.1:443".into(),
+            interval: 60,
+            nodes: vec![h.web, h.db1, h.never],
+            ..Default::default()
+        })
+        .unwrap();
+    let r = get(&h.app, &format!("/api/ai/v1/network?target={t}&limit=2"), Some(&s)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(v["total"], 3);
+    let next = v["next_cursor"].as_str().unwrap().to_owned();
+    let v =
+        get(&h.app, &format!("/api/ai/v1/network?target={t}&limit=2&cursor={next}"), Some(&s)).await.json();
+    assert_eq!(v["nodes"].as_array().unwrap().len(), 1);
+    assert!(v["next_cursor"].is_null());
+    assert!(v["target"]["address"].is_string(), "addresses granted");
+    let mut c = super::config(&h.app);
+    c.history_per_min = 1;
+    h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    let mut seen = None;
+    for _ in 0..10 {
+        let r = get(&h.app, "/api/ai/v1/resources?range=24h", Some(&s)).await;
+        if r.status != StatusCode::OK {
+            seen = Some(r);
+            break;
+        }
+    }
+    let r = seen.expect("the history rate is reached");
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert!(r.headers.get("retry-after").is_some());
+}

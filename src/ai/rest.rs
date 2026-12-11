@@ -46,6 +46,17 @@ pub fn reply_error(e: QErr) -> Response {
             }
             r
         }
+        QErr::Rate(s) => {
+            let mut r = error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "history queries are limited per credential",
+            );
+            if let Ok(v) = HeaderValue::from_str(&s.to_string()) {
+                r.headers_mut().insert(header::RETRY_AFTER, v);
+            }
+            r
+        }
         QErr::Internal => error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "the query failed"),
     }
 }
@@ -56,6 +67,7 @@ fn reason_of(e: &QErr) -> &'static str {
         QErr::Scope(_) => "scope",
         QErr::Bad(_) => "bad_request",
         QErr::Busy(_) => "busy",
+        QErr::Rate(_) => "rate",
         QErr::Internal => "error",
     }
 }
@@ -265,10 +277,15 @@ pub async fn network(
         Ok(r) => r,
         Err(e) => return reply_error(e),
     };
+    let page = match Page::new(p.limit, p.cursor.as_deref(), 50, 200) {
+        Ok(pg) => pg,
+        Err(e) => return reply_error(e),
+    };
     let args = describe(&p);
     let h = g.clone();
     let history = p.target.is_some().then_some(&h);
-    run(app, slot, args, MAX_REPLY, history, move |a| query::network(a, &g, range, p.target, p.node)).await
+    run(app, slot, args, MAX_REPLY, history, move |a| query::network(a, &g, range, p.target, p.node, page))
+        .await
 }
 
 pub async fn node_network(
@@ -290,7 +307,7 @@ pub async fn node_network(
     };
     let h = g.clone();
     run(app, slot, format!("node={id} {}", describe(&p)), MAX_REPLY, Some(&h), move |a| {
-        query::network(a, &g, range, Some(target), Some(id))
+        query::network(a, &g, range, Some(target), Some(id), Page { limit: 1, offset: 0 })
     })
     .await
 }
