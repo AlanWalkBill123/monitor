@@ -112,6 +112,10 @@ oneclick() { # DIR
 SHA1=$(oneclick r1)
 SHA2=$(oneclick r2)
 
+# GitHub's runner images ship /opt world-writable, which the one-command
+# script refuses to stage under (custom-oneclick-node.sh tests that refusal).
+chmod 0755 /opt
+
 # ---- the hub, and in front of it the relay a hub release would pin ----
 "$HUB" --listen "127.0.0.1:$PORT" --db "$DIR/hub.db" --themes "$DIR/themes" >"$DIR/hub.log" 2>&1 &
 PIDS="$PIDS $!"

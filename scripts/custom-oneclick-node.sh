@@ -102,13 +102,24 @@ uninstall_all() {
 }
 official() { curl -fsSL "$S/install.sh" | sh -s -- --server "$S" --token "$TOKEN"; }
 # Every program started during a run, from strace: path and arguments.
-# Without GitHub, as nogithub (a function strace cannot run).
+# Without GitHub, as nogithub (a function strace cannot run). Waits for the
+# command alone, then stops strace, which detaches: an agent the command
+# started under OpenRC is a descendant, and runs on untraced.
 traced() {
+	rm -f "$W/traced.rc"
 	strace -f -qq -s 256 -e trace=execve -o "$W/trace" env https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
-		no_proxy=127.0.0.1,hub.test NO_PROXY=127.0.0.1,hub.test "$@"
+		no_proxy=127.0.0.1,hub.test NO_PROXY=127.0.0.1,hub.test sh -c '"$@"; echo $? >"$0"' "$W/traced.rc" "$@" &
+	sp=$!
+	while [ ! -s "$W/traced.rc" ] && kill -0 "$sp" 2>/dev/null; do sleep 1; done
+	sleep 1
+	kill "$sp" 2>/dev/null || true
+	wait "$sp" 2>/dev/null || true
+	return "$(cat "$W/traced.rc" 2>/dev/null || echo 99)"
 }
 ran() { grep -E 'execve\(' "$W/trace" | grep -v 'ENOENT' | grep -E "$1"; }
 line_of() { grep -nE 'execve\(' "$W/trace" | grep -v ENOENT | grep -E "$1" | head -n 1 | cut -d: -f1; }
+# curl fetching a release file into a staging directory (not the script itself).
+FETCHED='execve\("[^"]*/curl", .*/\.custom-oneclick-'
 # A shell running an installer (curl writing one, or sha256sum reading it, is not running it).
 INSTALLER_RUN='execve\("[^"]*", \["sh", "[^"]*/install-custom\.sh"'
 # Nothing downloaded was executed: no program from a staging directory, and no
@@ -133,6 +144,25 @@ case "$(openssl version 2>/dev/null || true)" in
 	pass "custom.10's command refuses here ($(openssl version | cut -d' ' -f1-2)), as on azlinux2; nothing changed"
 	;;
 esac
+
+# 0b. Only root-owned directories that no one else can write to: a
+#     world-writable /opt (GitHub's runner images ship one), and an
+#     /opt/monitor that is a symbolic link, are refused before anything is
+#     created or downloaded. /opt is then left 0755.
+[ -d /opt ] || mkdir -m 0755 /opt
+chmod 0777 /opt
+expect 1 "world-writable /opt" nogithub sh -c "$HUBCMD"
+grep -q '/opt（drwxrwxrwx' "$W/out" || fail "a world-writable /opt was not refused"
+[ ! -e /opt/monitor ] || fail "something was created under a world-writable /opt"
+chmod 0755 /opt
+mkdir -m 0700 "$W/elsewhere"
+ln -s "$W/elsewhere" /opt/monitor
+expect 1 "symlinked /opt/monitor" nogithub sh -c "$HUBCMD"
+grep -q '/opt/monitor（' "$W/out" || fail "a symlinked /opt/monitor was not refused"
+[ -z "$(ls -A "$W/elsewhere")" ] || fail "something was written through the link"
+rm /opt/monitor
+transcript "a symbolic link at /opt/monitor"
+pass "a world-writable /opt and a symlinked /opt/monitor are refused before anything is created or downloaded"
 
 # 1. A fresh machine without GitHub: the hub relays everything.
 expect 0 "fresh install" nogithub sh -c "$HUBCMD"
@@ -292,7 +322,7 @@ cp "$W/stand-in" "$BIN.e2e" && mv -f "$BIN.e2e" "$BIN"
 expect 1 "installed agent refuses" traced sh -c "$HUBCMD"
 grep -q '本机已安装的增强版 agent 拒绝了这个发布' "$W/out" || fail "no refusal reported"
 ran "execve\\(\"$BIN\", \\[\"$BIN\", \"verify-release\"" >/dev/null || fail "the installed agent was not asked"
-ran 'execve\("[^"]*/curl"' >/dev/null || fail "nothing was downloaded (the refusal must follow the download checks)"
+ran "$FETCHED" >/dev/null || fail "nothing was downloaded (the refusal must follow the download checks)"
 nothing_downloaded_ran
 transcript "增强版 node whose installed agent refuses the release (stand-in)"
 pass "installed agent refuses: no downloaded verifier, binary or installer executed (strace)"
@@ -302,7 +332,7 @@ sed -i "s/^version) echo \"monitor-agent $RELAY/version) echo \"monitor-agent 9.
 cp "$W/stand-in" "$BIN.e2e" && mv -f "$BIN.e2e" "$BIN"
 expect 1 "installed is newer" traced sh -c "$HUBCMD"
 grep -q '本机已是更新的 Linux 增强版 v9.9.9.9' "$W/out" && grep -q '「更新」里「Linux 增强版」页的命令' "$W/out" || fail "no downgrade refusal"
-! ran 'execve\("[^"]*/curl"' >/dev/null || fail "downloaded although it would be a downgrade"
+! ran "$FETCHED" >/dev/null || fail "downloaded a release although it would be a downgrade"
 nothing_downloaded_ran
 cp -p "$W/agent.real" "$BIN.e2e" && mv -f "$BIN.e2e" "$BIN"
 transcript "增强版 node newer than the hub's pin"
