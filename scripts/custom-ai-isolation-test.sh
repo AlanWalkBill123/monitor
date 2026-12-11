@@ -42,12 +42,17 @@ setup() {
 	local backend=$1
 	sudo mkdir -p /etc/docker
 	# IPv6 on, so a missing IPv6 path is shown rather than assumed.
-	jq -n --arg b "$backend" '{
-		"ipv6": true, "ip6tables": true, "fixed-cidr-v6": "fd00:dead:beef::/64",
-		"live-restore": false
-	} + (if $b == "nftables" then {"firewall-backend": "nftables"} else {} end)' |
+	# ip6tables is an iptables-backend option; the nftables backend manages
+	# IPv6 itself.
+	jq -n --arg b "$backend" '{ "ipv6": true, "fixed-cidr-v6": "fd00:dead:beef::/64", "live-restore": false }
+		+ (if $b == "nftables" then {"firewall-backend": "nftables"} else {"ip6tables": true} end)' |
 		sudo tee /etc/docker/daemon.json >/dev/null
-	sudo systemctl restart docker
+	log "dockerd $(dockerd --version 2>/dev/null | cut -d, -f1 | awk '{print $3}'): $(tr -d '\n\t' </etc/docker/daemon.json)"
+	if ! sudo systemctl restart docker; then
+		log "Docker did not start with this configuration:"
+		sudo journalctl -u docker --no-pager -n 25 | tee -a "$W/results.txt" >&2
+		return 1
+	fi
 	log "docker $(docker version -f '{{.Server.Version}}'), firewall backend: $(docker info 2>/dev/null | sed -n 's/^ *Firewall Backend: *//p' | head -1)"
 	log "iptables: $(iptables -V), nft: $(sudo nft --version 2>/dev/null || echo none), kernel $(uname -r)"
 }
