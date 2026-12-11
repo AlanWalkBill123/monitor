@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node src/lib/api.test.ts && node src/lib/renewal.test.ts && node src/lib/windows.test.ts && node src/lib/assets.test.ts && node src/lib/analysis.test.ts && node src/lib/network.test.ts && node src/lib/verdicts.test.ts && node src/lib/palette.test.ts && node src/lib/exposure.test.ts && node src/lib/services.test.ts && node src/lib/editions.test.ts",
+    "test": "node src/lib/api.test.ts && node src/lib/renewal.test.ts && node src/lib/windows.test.ts && node src/lib/assets.test.ts && node src/lib/analysis.test.ts && node src/lib/network.test.ts && node src/lib/verdicts.test.ts && node src/lib/palette.test.ts && node src/lib/exposure.test.ts && node src/lib/services.test.ts && node src/lib/editions.test.ts && node src/lib/integrations.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

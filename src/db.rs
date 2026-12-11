@@ -1407,6 +1407,24 @@ impl Db {
         Ok(rows)
     }
 
+    /// Enhanced fork (Phase 12): writes (`Some`) or deletes (`None`) the
+    /// `setting` rows named, all or none, under the writer lock. The AI
+    /// credentials and their state row change together (src/ai/grant.rs).
+    pub fn put_settings(&self, writes: &[(String, Option<String>)]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (key, value) in writes {
+            match value {
+                Some(v) => put_setting(&tx, key, v)?,
+                None => {
+                    tx.execute("DELETE FROM setting WHERE key = ?1", [key])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Enhanced fork: deletes the `setting` rows named.
     pub fn forget_keys(&self, keys: &[String]) -> Result<()> {
         let mut conn = self.conn();

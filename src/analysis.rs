@@ -63,7 +63,7 @@ pub struct Window {
 }
 
 impl Window {
-    fn new(range: Option<&str>, now: i64, retention: i64) -> Option<Self> {
+    pub(crate) fn new(range: Option<&str>, now: i64, retention: i64) -> Option<Self> {
         let (_, days, hourly) = RANGES.iter().copied().find(|(name, ..)| range.unwrap_or("30d") == *name)?;
         let kept_days = if hourly { retention } else { retention.min(DETAIL_DAYS) };
         // Whole units, so the first hour counted is a whole hour.
@@ -98,7 +98,7 @@ pub fn percentile(values: &mut [(f64, f64)], q: f64) -> Option<f64> {
 }
 
 /// One node's figures over the window.
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Stats {
     /// Minutes with a row; coverage is this over the window's minutes.
@@ -237,7 +237,7 @@ pub struct Heatmap {
 }
 
 #[derive(Default)]
-struct Cells {
+pub(crate) struct Cells {
     w: [[f64; 24]; 7],
     cpu: [[f64; 24]; 7],
     mem: [[f64; 24]; 7],
@@ -246,7 +246,7 @@ struct Cells {
 }
 
 impl Cells {
-    fn add(&mut self, r: &Reading, zone: &Zone, hourly: bool, mem_total: i64) {
+    pub(crate) fn add(&mut self, r: &Reading, zone: &Zone, hourly: bool, mem_total: i64) {
         let Some(at) = DateTime::<Utc>::from_timestamp(r.ts, 0) else { return };
         let local = zone.local(at);
         if hourly && local.offset().local_minus_utc() % 3_600 != 0 {
@@ -262,7 +262,7 @@ impl Cells {
         self.net[d][h] += (r.net_rx + r.net_tx) as f64 * w;
     }
 
-    fn finish(self, mem_total: i64) -> Heatmap {
+    pub(crate) fn finish(self, mem_total: i64) -> Heatmap {
         let mean = |sums: &[[f64; 24]; 7], ok: bool| -> Vec<Vec<Option<f64>>> {
             (0..7)
                 .map(|d| {

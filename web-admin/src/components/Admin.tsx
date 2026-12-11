@@ -1,4 +1,4 @@
-import { Activity, ArrowUpCircle, Bell, ClipboardCheck, Database, Gauge, LayoutDashboard, Palette, Radar, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
+import { Activity, ArrowUpCircle, Bell, ClipboardCheck, Database, Gauge, LayoutDashboard, Palette, Plug, Radar, Radio, Server, Settings, Shield, Wallet } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, type Node, outdatedAgents } from "@/lib/api"
@@ -8,6 +8,7 @@ import { Analysis } from "@/pages/Analysis"
 import { Assets } from "@/pages/Assets"
 import { Exposure } from "@/pages/Exposure"
 import { Inspect } from "@/pages/Inspect"
+import { Integrations } from "@/pages/Integrations"
 import { Network } from "@/pages/Network"
 import { Dashboard } from "@/pages/Dashboard"
 import { Data } from "@/pages/Data"
@@ -35,6 +36,8 @@ const ADMIN_SECTIONS = [
   { path: "/admin/inspect", label: "巡检报告", icon: ClipboardCheck },
   // Enhanced fork (Phase 11): locally observed listening ports against a baseline.
   { path: "/admin/exposure", label: "暴露面监控", icon: Radar },
+  // Enhanced fork (Phase 12): credentials for AI assistants, read-only.
+  { path: "/admin/integrations", label: "外部接入", icon: Plug },
   { path: "/admin/ping", label: "延迟", icon: Radio },
   { path: "/admin/notify", label: "通知", icon: Bell },
   { path: "/admin/data", label: "数据", icon: Database },
@@ -120,6 +123,8 @@ export function Admin({
           <Inspect />
         ) : path === "/admin/exposure" ? (
           <Exposure />
+        ) : path === "/admin/integrations" ? (
+          <Integrations />
         ) : path === "/admin/ping" ? (
           <Ping nodes={nodes} />
         ) : path === "/admin/notify" ? (

@@ -51,6 +51,8 @@ mod inspect;
 mod exposure;
 // Enhanced fork (Phase 11): the custom Linux agent edition's relay.
 mod custom_agent;
+// Enhanced fork (Phase 12): 外部接入, the optional AI listener (custom/AI.md).
+mod ai;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -112,6 +114,9 @@ pub struct App {
     /// would warn each time. A rejection of a real sign-in among them may go to
     /// debug; the reason still reaches that browser.
     pub github_callbacks: recurring::Recurring,
+    /// Enhanced fork (Phase 12): credentials, limits and the access log of
+    /// the AI listener.
+    pub ai: ai::AiState,
 }
 
 #[derive(Default, Clone)]
@@ -141,6 +146,7 @@ impl App {
             notes,
             releases: Mutex::default(),
             github_callbacks: recurring::Recurring::new("checking a GitHub sign-in callback"),
+            ai: ai::AiState::default(),
         }
     }
 
@@ -450,6 +456,10 @@ struct Args {
     site: String,
     themes: PathBuf,
     reset_password: bool,
+    /// Enhanced fork (Phase 12): the AI listener, absent unless given.
+    ai_listen: Option<SocketAddr>,
+    ai_allow_peer: Vec<ai::Cidr>,
+    ai_invalidate_all: bool,
 }
 
 /// The default listen address. A v6 wildcard also accepts IPv4 through
@@ -473,6 +483,7 @@ fn parse_args() -> Result<Args> {
     let mut site = String::new();
     let mut themes = None;
     let mut reset_password = false;
+    let (mut ai_listen, mut ai_allow_peer, mut ai_invalidate_all) = (None, Vec::new(), false);
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().unwrap_or_default();
@@ -482,6 +493,22 @@ fn parse_args() -> Result<Args> {
             "--site" => site = value(),
             "--themes" => themes = Some(PathBuf::from(value())),
             "--reset-password" => reset_password = true,
+            // Enhanced fork (Phase 12): custom/AI.md.
+            "--ai-listen" => {
+                let v = value();
+                ai_listen = Some(
+                    v.parse().map_err(|_| anyhow::anyhow!("--ai-listen needs ADDRESS:PORT, got {v:?}"))?,
+                );
+            }
+            "--ai-allow-peer" => {
+                let v = value();
+                ai_allow_peer.push(
+                    ai::Cidr::parse(&v).ok_or_else(|| {
+                        anyhow::anyhow!("--ai-allow-peer needs an address or CIDR, got {v:?}")
+                    })?,
+                );
+            }
+            "--ai-invalidate-all" => ai_invalidate_all = true,
             "-h" | "--help" => {
                 println!(
                     "monitor-hub {}\n\n\
@@ -502,7 +529,13 @@ fn parse_args() -> Result<Args> {
                      since it then sets the session cookie's Secure flag. A value that is\n\
                      not an https:// domain disables adding nodes.\n\
                      --reset-password replaces the emergency password, signs every session\n\
-                     out, prints the new password and exits. The database must exist.",
+                     out, prints the new password and exits. The database must exist.\n\n\
+                     Enhanced fork, external AI access (off unless given; custom/AI.md):\n\
+                     --ai-listen ADDRESS:PORT  a second listener serving only the read-only AI\n\
+                     API and MCP; a failed bind is retried and never stops the hub.\n\
+                     --ai-allow-peer CIDR      TCP peers admitted to it (repeatable), e.g. the\n\
+                     NetBird range 100.64.0.0/10; others are closed without an answer.\n\
+                     --ai-invalidate-all       voids every AI credential at startup.",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -522,6 +555,9 @@ fn parse_args() -> Result<Args> {
         site: site.trim_end_matches('/').to_owned(),
         themes,
         reset_password,
+        ai_listen,
+        ai_allow_peer,
+        ai_invalidate_all,
     })
 }
 
@@ -665,6 +701,13 @@ async fn run() -> Result<()> {
     if let Err(e) = recovery::migrate(&app) {
         warn!("moving recoveries into projects failed: {e:#}");
     }
+    // Enhanced fork (Phase 12): before either listener serves, since it may
+    // void every AI credential (a restored database).
+    ai::startup(&app, args.ai_invalidate_all);
+    tokio::spawn(ai::flush_loop(app.clone()));
+    if let Some(addr) = args.ai_listen {
+        tokio::spawn(ai::run_listener(app.clone(), addr, args.ai_allow_peer.clone()));
+    }
     tokio::spawn(housekeeping(app.clone()));
     // Enhanced fork: exchange rates, fetched only once switched on.
     tokio::spawn(finance::run(app.clone()));
@@ -706,6 +749,7 @@ async fn run() -> Result<()> {
     // while the hub is down would take them with it.
     agent_ws::book_held(&held, None);
     held.db.commit_batch();
+    ai::audit::flush(&held);
     Ok(())
 }
 
@@ -793,6 +837,18 @@ fn router(app: Shared) -> Router {
         .route("/api/exposure/{id}/baseline", post(exposure::baseline))
         .route("/api/inspect/reports/{id}", get(inspect::report))
         .route("/api/inspect/reports/{id}/send", post(inspect::resend))
+        // Enhanced fork (Phase 12): 外部接入, admin-only, main listener only.
+        .route("/api/ai-admin/status", get(ai::admin::status))
+        .route("/api/ai-admin/config", put(ai::admin::put_config))
+        .route("/api/ai-admin/credentials", post(ai::admin::create))
+        .route("/api/ai-admin/credentials/{id}", put(ai::admin::edit).delete(ai::admin::remove))
+        .route("/api/ai-admin/credentials/{id}/rotate", post(ai::admin::rotate))
+        .route("/api/ai-admin/credentials/{id}/revoke", post(ai::admin::revoke))
+        .route("/api/ai-admin/invalidate-all", post(ai::admin::invalidate_all))
+        .route("/api/ai-admin/audit", get(ai::admin::audit_log))
+        .route("/api/ai-admin/openapi", get(ai::admin::openapi))
+        .route("/api/ai-admin/export", get(ai::admin::export))
+        .route("/api/ai-admin/data", delete(ai::admin::delete_all))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
         // bounds a theme's saved settings, which anonymous callers read back.
@@ -842,6 +898,16 @@ fn router(app: Shared) -> Router {
 /// the timer every wait for a request head ends after hyper's default 30 s. A
 /// WebSocket has left hyper once upgraded and is bounded by its own heartbeat.
 async fn serve(listener: tokio::net::TcpListener, router: Router) {
+    serve_admitted(listener, router, None).await
+}
+
+/// Enhanced fork (Phase 12): decides, from the TCP peer address alone,
+/// whether an accepted connection is served; a refused one is closed before
+/// a byte is read. The AI listener's `--ai-allow-peer`.
+pub type Admit = Arc<dyn Fn(&SocketAddr) -> bool + Send + Sync>;
+
+/// [`serve`] with an optional [`Admit`].
+async fn serve_admitted(listener: tokio::net::TcpListener, router: Router, admit: Option<Admit>) {
     use axum::extract::ConnectInfo;
     use hyper::body::Incoming;
     use hyper_util::rt::{TokioIo, TokioTimer};
@@ -867,6 +933,10 @@ async fn serve(listener: tokio::net::TcpListener, router: Router) {
             },
             () = &mut stop => break,
         };
+        if admit.as_ref().is_some_and(|ok| !ok(&peer)) {
+            drop(stream);
+            continue;
+        }
         // hyper has no write timeout, so a client that stops reading would park
         // its response on a closed window and hold the descriptor indefinitely.
         // The kernel aborts a window that stays closed, or data that nobody

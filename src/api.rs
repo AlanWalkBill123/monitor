@@ -1884,7 +1884,12 @@ pub async fn db_backup(_: Admin, State(app): State<Shared>) -> Response {
     // the same thread: a client that disconnects during the copy drops this
     // handler, and the blocking task still removes the file.
     let copied = tokio::task::spawn_blocking(move || {
-        let opened = app.db.backup_into(&path).and_then(|()| Ok(std::fs::File::open(&path)?));
+        // Enhanced fork (Phase 12): the copy carries no usable AI credential.
+        let opened = app
+            .db
+            .backup_into(&path)
+            .and_then(|()| crate::ai::grant::scrub_backup(&path))
+            .and_then(|()| Ok(std::fs::File::open(&path)?));
         let _ = std::fs::remove_file(&path);
         let file = opened?;
         let size = file.metadata()?.len();
@@ -1966,7 +1971,7 @@ pub async fn db_restore(
 /// when the client disconnects, as a proxy's read timeout does on a large
 /// restore, and shutdown drops it after `DRAIN`; a blocking task runs to the end
 /// either way, so the copy cannot complete without the cleanup that follows it.
-async fn restore(app: &Shared, source: &str) -> Result<(), anyhow::Error> {
+pub(crate) async fn restore(app: &Shared, source: &str) -> Result<(), anyhow::Error> {
     let (app, source) = (app.clone(), source.to_owned());
     tokio::task::spawn_blocking(move || {
         let outcome = app.db.check_backup(&source).and_then(|()| app.db.restore_from(&source));
@@ -1991,6 +1996,12 @@ async fn restore(app: &Shared, source: &str) -> Result<(), anyhow::Error> {
         // Held readings belong to the database just replaced.
         app.readings.lock().unwrap_or_else(|e| e.into_inner()).clear();
         invalidate_snapshot(&app);
+        // Enhanced fork (Phase 12): no AI credential survives a restore,
+        // whatever the restored file holds (src/ai/grant.rs).
+        if let Err(e) = crate::ai::grant::invalidate(&app, "restore") {
+            warn!("voiding the AI credentials after the restore: {e:#}");
+        }
+        app.ai.cache.clear();
         app.db.drop_all_sessions()
     })
     .await?

@@ -410,19 +410,23 @@ pub(crate) fn status_of(d: &[DeliveryRecord]) -> &'static str {
 }
 
 /// Everything a report reads, gathered once.
-struct Fleet {
-    nodes: Vec<Node>,
-    cores: BTreeMap<i64, Core>,
-    online: std::collections::HashSet<i64>,
-    rates: Rates,
-    zone: Zone,
-    today: NaiveDate,
-    rc: crate::analysis::Config,
-    nc: crate::network::Config,
-    books: BTreeMap<i64, crate::recovery::Book>,
+pub(crate) struct Fleet {
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) cores: BTreeMap<i64, Core>,
+    pub(crate) online: std::collections::HashSet<i64>,
+    pub(crate) rates: Rates,
+    pub(crate) zone: Zone,
+    pub(crate) today: NaiveDate,
+    pub(crate) rc: crate::analysis::Config,
+    pub(crate) nc: crate::network::Config,
+    pub(crate) books: BTreeMap<i64, crate::recovery::Book>,
 }
 
-fn fleet(app: &App, now: DateTime<Utc>, online: std::collections::HashSet<i64>) -> anyhow::Result<Fleet> {
+pub(crate) fn fleet(
+    app: &App,
+    now: DateTime<Utc>,
+    online: std::collections::HashSet<i64>,
+) -> anyhow::Result<Fleet> {
     let zone = app.db.hub_zone();
     let today = zone.date(now);
     let nodes = app.db.nodes()?;
@@ -466,7 +470,7 @@ fn fleet(app: &App, now: DateTime<Utc>, online: std::collections::HashSet<i64>) 
     })
 }
 
-fn billing(n: &Node) -> Billing {
+pub(crate) fn billing(n: &Node) -> Billing {
     Billing { price: n.price, currency: n.currency.clone(), billing_cycle: n.billing_cycle.clone() }
 }
 
@@ -1446,7 +1450,7 @@ pub struct Alerts2 {
     pub resolved: BTreeMap<String, i64>,
 }
 
-fn alerts_state(app: &App) -> Alerts2 {
+pub(crate) fn alerts_state(app: &App) -> Alerts2 {
     app.db.get(ALERTS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
@@ -1914,7 +1918,7 @@ async fn evaluate(
 // ---- scheduling ----
 
 /// One inspection job at a time, scheduled or by hand.
-static JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn due_daily(c: &Daily, s: &Sched, local: chrono::DateTime<chrono::FixedOffset>) -> bool {
     c.enabled

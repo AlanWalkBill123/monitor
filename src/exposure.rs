@@ -225,7 +225,7 @@ impl Endpoint {
         format!("{}|{}|{}", self.p, self.a, self.port)
     }
 
-    fn ip(&self) -> IpAddr {
+    pub(crate) fn ip(&self) -> IpAddr {
         self.a.parse().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
     }
 }
@@ -504,7 +504,7 @@ impl Change {
 
 /// A stored key's parts; keys are written canonical, so the fallback is
 /// never reached in practice.
-fn split_key(k: &str) -> (String, IpAddr, u16) {
+pub(crate) fn split_key(k: &str) -> (String, IpAddr, u16) {
     parse_key(k).unwrap_or(("t".into(), IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0))
 }
 
@@ -736,7 +736,7 @@ fn decide(c: &mut Change, cfg: &Config, notified: &mut BTreeMap<String, i64>) {
 
 // ---- storage ----
 
-fn load(raw: Option<&String>) -> NodeState {
+pub(crate) fn load(raw: Option<&String>) -> NodeState {
     raw.and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default()
 }
 
@@ -1132,7 +1132,7 @@ fn online_set(app: &App) -> BTreeSet<i64> {
     app.agents.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
 }
 
-fn summary(st: &NodeState) -> Value {
+pub(crate) fn summary(st: &NodeState) -> Value {
     let current: BTreeSet<String> = st.endpoints.iter().map(Endpoint::key).collect();
     let unexpected = st
         .endpoints

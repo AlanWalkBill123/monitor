@@ -44,6 +44,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # so the cross-built musl binary gains no C dependency.
 rustix = { version = "1", features = ["process", "net", "thread"] }
 tz-rs = { version = "0.7.3", default-features = false, features = ["std"] }
+# Enhanced fork (Phase 12): remote MCP on the optional AI listener. The
+# official SDK, for the protocol-version negotiation across assistants; server
+# and Streamable HTTP only, so no HTTP client, OAuth or second reqwest/rand/
+# hyper major is built (custom/AI.md, "依赖").
+rmcp = { version = "3.13.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 
 [dev-dependencies]
 serde_urlencoded = "0.7"

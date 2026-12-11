@@ -683,6 +683,21 @@ pub(crate) fn series_log(app: &App, tasks: &[crate::db::PingTask]) -> std::colle
     reconcile(app, tasks).iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.last()?.at))).collect()
 }
 
+/// Enhanced fork (Phase 12), for the AI query layer, which writes nothing:
+/// [`series_log`] without recording a detected change. A probe whose target
+/// or interval differs from its last logged entry has a series of unknown
+/// start, given as `now`, so nothing from before the edit is counted.
+pub(crate) fn series_view(app: &App, tasks: &[crate::db::PingTask], now: i64) -> HashMap<i64, i64> {
+    let all = log(app);
+    tasks
+        .iter()
+        .filter_map(|t| {
+            let last = all.get(&t.id.to_string())?.last()?;
+            Some((t.id, if last.target != t.target || last.interval != t.interval { now } else { last.at }))
+        })
+        .collect()
+}
+
 /// Brings the log in line with the probes as they are: a probe whose target or
 /// interval differs from its last entry was edited by a build that keeps no
 /// log, at a time unknown, and gets an entry now. A probe never logged is left

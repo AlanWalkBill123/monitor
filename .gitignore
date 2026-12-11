@@ -10,3 +10,6 @@
 /docs/
 /CLAUDE.md
 /.claude/
+
+# Enhanced fork (Phase 12): the AI state file beside a local database.
+monitor-ai.state
