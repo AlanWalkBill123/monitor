@@ -131,7 +131,7 @@ does not revive them; each credential must be reissued.
 | Panel 数据 → 恢复 | The restore itself voids them, whatever the file holds. |
 | A panel backup file restored any other way (copied over the database) | The panel's backup copy already carries only voided credentials. |
 | Volume restore, current procedure (`DEPLOYMENT.md`) | The state file is excluded from the tar and deleted on restore, so at startup "state file missing" voids them. |
-| A volume tar from the older procedure (state file inside), restored the old way | The restored database is a new file (new inode), so the state file no longer matches it and they are voided. |
+| A volume tar from the older procedure (state file inside), restored the old way | The restored database is a new file. The state file records the database file's birth time (and inode), which a newly extracted file cannot carry over, so they are voided. The inode alone is not enough: CI saw a filesystem give the new file the deleted one's inode number. |
 | A database file copied back by hand | Its epoch is behind the state file's (the epoch rises with every credential change), so they are voided. A copy taken after the last change, with the state file left untouched, is not detectable: use 全部作废. |
 | **Whole-disk or VM snapshot rollback** | **Not detectable**: the database and the state file roll back together. Use 全部作废 (外部接入) or start once with `--ai-invalidate-all`. |
 
@@ -139,8 +139,11 @@ How the detection works:
 
 - The state file is `monitor-ai.state` beside the database (mode 0600,
   written atomically). It holds a random generation, an epoch, and the
-  database file's inode; the `ai_state` row holds the same generation and
-  epoch.
+  database file's identity (birth time from `statx`, and inode); the
+  `ai_state` row holds the same generation and epoch. On a filesystem that
+  keeps no birth time only the inode is compared, which a reused inode
+  number can defeat: there, delete the state file on restore as the
+  procedure says, or use 全部作废.
 - Every credential records the generation it was issued under, and is
   accepted only under the current one.
 - The file is not created until the first credential is issued, so a hub
@@ -167,6 +170,10 @@ How the detection works:
 
 - **Publish explicitly on `0.0.0.0:28082`.** That is IPv4 only, so Docker
   creates no IPv6 publication.
+- **Docker's nftables backend** (`"firewall-backend": "nftables"`) does not
+  enable forwarding itself: the host must set `net.ipv4.ip_forward=1` and,
+  with IPv6 on, `net.ipv6.conf.all.forwarding=1`, or Docker does not start.
+  The rule below works the same on both backends.
 - **Do not publish on the NetBird address.** With NetBird down at boot,
   Docker cannot bind it and the whole container, monitoring included, would
   not start.

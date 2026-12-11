@@ -25,8 +25,9 @@
 //!    before the database. At startup a missing file, another generation, or
 //!    another epoch voids every credential. A database copied back by hand is
 //!    behind the file; the documented volume restore deletes the file. The
-//!    file also records the database file's inode: a volume restore extracts
-//!    a new file, so a tar that carried the state file along is seen too.
+//!    file also records the database file's inode and birth time: a volume
+//!    restore extracts a new file, so a tar that carried the state file
+//!    along is seen too.
 //!    Each credential also records the generation it was issued under and is
 //!    accepted only under the current one.
 //!
@@ -282,25 +283,43 @@ pub struct State {
     pub v: u32,
     pub generation: String,
     pub epoch: u64,
-    /// The database file's inode when this was written. A volume restore
+    /// The database file's identity when this was written: its inode and
+    /// its birth time in nanoseconds (0: not known). A volume restore
     /// extracts a new file, so even a tar that brought the state file back
-    /// with it is seen (0: not known).
+    /// with it is seen. The birth time is what makes that reliable: a
+    /// filesystem may hand the new file the inode number the deleted one
+    /// had (measured in CI), but not its creation time, which tar cannot
+    /// set. SQLite never replaces the file: it writes, vacuums and restores
+    /// in place.
     pub db_ino: u64,
+    #[serde(default)]
+    pub db_born: u128,
 }
 
-/// The inode of the database file, 0 where there is none (`:memory:`) or
-/// none can be read.
-pub fn inode_of(db_file: &str) -> u64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(db_file).map_or(0, |m| m.ino())
+/// The database file's inode and birth time, zeros where there is no file
+/// (`:memory:`) or the filesystem keeps no birth time.
+pub fn identity_of(db_file: &str) -> (u64, u128) {
+    use rustix::fs::{statx, AtFlags, StatxFlags, CWD};
+    if db_file.is_empty() {
+        return (0, 0);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = db_file;
-        0
+    match statx(CWD, db_file, AtFlags::empty(), StatxFlags::INO | StatxFlags::BTIME) {
+        Ok(s) => {
+            let born = if s.stx_mask & StatxFlags::BTIME.bits() != 0 {
+                (s.stx_btime.tv_sec.max(0) as u128) * 1_000_000_000 + u128::from(s.stx_btime.tv_nsec)
+            } else {
+                0
+            };
+            (s.stx_ino, born)
+        }
+        Err(_) => (0, 0),
     }
+}
+
+/// Whether the file now is another than the one `st` was written for.
+fn replaced(st: &State, now: (u64, u128)) -> bool {
+    (st.db_born != 0 && now.1 != 0 && st.db_born != now.1)
+        || (st.db_ino != 0 && now.0 != 0 && st.db_ino != now.0)
 }
 
 /// The cache: every credential by id, and the active hashes.
@@ -532,7 +551,7 @@ fn startup_inner(app: &App, invalidate_all: bool) -> Result<()> {
             "database epoch {} differs from the file's {} (restored database)",
             d.epoch, f.epoch
         )),
-        (Some(_), Ok(Some(f))) if f.db_ino != 0 && ![0, f.db_ino].contains(&inode_of(&app.db.file())) => {
+        (Some(_), Ok(Some(f))) if replaced(f, identity_of(&app.db.file())) => {
             Some("the database file was replaced (volume restore)".to_owned())
         }
         _ => None,
@@ -568,12 +587,14 @@ pub fn invalidate(app: &App, reason: &str) -> Result<()> {
         return reload(app);
     }
     let file_epoch = on_disk.ok().flatten().map_or(0, |s| s.epoch);
+    let id = identity_of(&app.db.file());
     let db_epoch = in_db.map_or(0, |s| s.epoch);
     let st = State {
         v: 1,
         generation: new_generation(),
         epoch: file_epoch.max(db_epoch) + 1,
-        db_ino: inode_of(&app.db.file()),
+        db_ino: id.0,
+        db_born: id.1,
     };
     let file_written = write_file(&path, &st);
     let mut writes = Vec::new();
@@ -632,7 +653,7 @@ pub fn change<T>(app: &App, edit: impl FnOnce(&mut Vec<Credential>, &str) -> Res
         Some(s) => s,
         // The first credential: a new installation generation.
         None if read_all(app)?.is_empty() => {
-            State { v: 1, generation: new_generation(), epoch: 0, db_ino: 0 }
+            State { v: 1, generation: new_generation(), epoch: 0, db_ino: 0, db_born: 0 }
         }
         None => refuse!("AI 状态异常，请先全部作废"),
     };
@@ -640,13 +661,15 @@ pub fn change<T>(app: &App, edit: impl FnOnce(&mut Vec<Credential>, &str) -> Res
         refuse!("AI 状态文件不可用，请查看日志");
     }
     let before = read_all(app)?;
+    let id = identity_of(&app.db.file());
     let mut creds = before.clone();
     let out = edit(&mut creds, &current.generation)?;
     let next = State {
         v: 1,
         generation: current.generation.clone(),
         epoch: current.epoch + 1,
-        db_ino: inode_of(&app.db.file()),
+        db_ino: id.0,
+        db_born: id.1,
     };
     write_file(&path, &next).map_err(|e| {
         warn!("AI state file: {e:#}");

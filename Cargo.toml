@@ -42,7 +42,9 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # The open-file limit raised at startup, `TCP_USER_TIMEOUT` on accepted
 # connections, and the opt-out of transparent huge pages. Pure Rust on Linux,
 # so the cross-built musl binary gains no C dependency.
-rustix = { version = "1", features = ["process", "net", "thread"] }
+# Enhanced fork (Phase 12): `fs` for statx, the database file's birth time
+# (src/ai/grant.rs), which std does not return on musl.
+rustix = { version = "1", features = ["process", "net", "thread", "fs"] }
 tz-rs = { version = "0.7.3", default-features = false, features = ["std"] }
 # Enhanced fork (Phase 12): remote MCP on the optional AI listener. The
 # official SDK, for the protocol-version negotiation across assistants; server

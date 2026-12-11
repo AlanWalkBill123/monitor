@@ -1290,3 +1290,28 @@ async fn random_inputs_never_panic_or_fail_internally() {
     }
     assert!(served > 300, "the generator reaches the handlers: {served}");
 }
+
+/// The restored database is recognised by its birth time even when the
+/// filesystem reuses the deleted file's inode number (seen in CI): a state
+/// file that matches in generation and epoch, and an inode that matches,
+/// still void the credentials when the file was created anew.
+#[test]
+fn a_new_file_with_a_reused_inode_is_still_another_file() {
+    let dir = crate::TempDir::new("ai-born");
+    let f = dir.0.join("x.db").to_string_lossy().into_owned();
+    std::fs::write(&f, b"a").unwrap();
+    let (ino, born) = grant::identity_of(&f);
+    assert!(ino != 0, "statx gives the inode");
+    if born == 0 {
+        eprintln!("this filesystem keeps no birth time; the inode alone is checked here");
+        return;
+    }
+    // In place: same file.
+    std::fs::write(&f, b"bb").unwrap();
+    assert_eq!(grant::identity_of(&f), (ino, born));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::remove_file(&f).unwrap();
+    std::fs::write(&f, b"c").unwrap();
+    let (ino2, born2) = grant::identity_of(&f);
+    assert_ne!(born2, born, "a new file is born anew, whatever inode it gets (inode {ino} -> {ino2})");
+}

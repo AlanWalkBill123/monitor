@@ -47,6 +47,10 @@ setup() {
 	jq -n --arg b "$backend" '{ "ipv6": true, "fixed-cidr-v6": "fd00:dead:beef::/64", "live-restore": false }
 		+ (if $b == "nftables" then {"firewall-backend": "nftables"} else {"ip6tables": true} end)' |
 		sudo tee /etc/docker/daemon.json >/dev/null
+	# The nftables backend leaves forwarding to the host and refuses to start
+	# without it (measured: "IPv6 global forwarding is disabled"); the
+	# iptables backend enables it itself.
+	sudo sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv6.conf.default.forwarding=1
 	log "dockerd $(dockerd --version 2>/dev/null | cut -d, -f1 | awk '{print $3}'): $(tr -d '\n\t' </etc/docker/daemon.json)"
 	if ! sudo systemctl restart docker; then
 		log "Docker did not start with this configuration:"
