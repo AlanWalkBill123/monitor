@@ -32,19 +32,20 @@ assert.equal(enhancedInstallLine(site, token, "hub", ""), "", "no version: no li
 assert.doesNotMatch(enhancedInstallLine(site, token, "hub", "1.3.0.2"), /[;|&$`()<>]/, "nothing a shell would act on")
 assert.doesNotMatch(enhancedInstallLine(site, token, "hub", "1.3.0.2"), /exposure|fingerprint/, "no remote setting, no trust anchor")
 
-// Phase 11.1.1: the one-command installation, the bootstrap checked by its hash.
-const sha = "55e5e4abd9411b1c4c0a6f52e0f660497abda25c73720ca584f58f0eb9d67a04"
+// Phase 11.1.2: the one-command installation, the hub's script checked by its hash.
+const sha = "0b1c2d3e4f5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 const cmd = enhancedInstallCommand(site, token, "hub", "1.3.0.2", sha)
 assert.equal(cmd,
-  "curl -fsSL 'https://monitor.example.com/agent/custom/bootstrap.sh' | sh -c "
+  "curl -fsSL 'https://monitor.example.com/agent/custom/oneclick.sh' | sh -c "
   + `'b=$(cat) && [ "$(printf "%s\\n" "$b" | sha256sum | cut -d" " -f1)" = ${sha} ] || `
-  + `{ echo "monitor-enhanced: 引导脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
-  + `printf "%s\\n" "$b" | sed "1d;\\$d" | sh -s -- "$1"' sh `
+  + `{ echo "monitor-enhanced: 安装脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
+  + `sh -c "$b" monitor-enhanced "$1"' sh `
   + `'monitor-enhanced server=https://monitor.example.com token=${token} source=hub version=1.3.0.2'`)
 assert.ok(cmd.endsWith(`sh '${enhancedInstallLine(site, token, "hub", "1.3.0.2")}'`), "the line, as the advanced method shows it, as one argument")
-assert.match(enhancedInstallCommand(site, token, "github", "1.3.0.3", sha, 5, ""), / 'monitor-enhanced .* source=github version=1\.3\.0\.3 interval=5 iface='$/)
+assert.doesNotMatch(cmd, /bootstrap|openssl|sh -s/, "the hub's script, run as sh -c text, never on standard input")
+assert.match(enhancedInstallCommand(site, token, "github", "1.3.0.2", sha, 5, ""), / 'monitor-enhanced .* source=github version=1\.3\.0\.2 interval=5 iface='$/)
 for (const bad of ["", "55e5", sha.toUpperCase(), `${sha} ; reboot`]) {
-  assert.equal(enhancedInstallCommand(site, token, "hub", "1.3.0.2", bad), "", `bootstrap hash ${bad}`)
+  assert.equal(enhancedInstallCommand(site, token, "hub", "1.3.0.2", bad), "", `script hash ${bad}`)
 }
 assert.equal(enhancedInstallCommand("http://monitor.example.com", token, "hub", "1.3.0.2", sha), "", "https domain entries only")
 assert.equal(enhancedInstallCommand(site, token, "hub", "", sha), "")
@@ -54,7 +55,7 @@ assert.equal(enhancedCommand("https://h.example", "x'$(reboot)", "hub", "1.3.0.2
 // A URL host may hold shell syntax, and provisioningSite lets it through: the address is one quoted word too.
 for (const host of ["a$(reboot).example.com", "a`reboot`.example.com", "a;reboot;.example.com", "a&reboot&.example.com", "a'b.example.com"]) {
   const c = enhancedInstallCommand(`https://${host}`, token, "hub", "1.3.0.2", sha)
-  assert.ok(c.startsWith(`curl -fsSL ${shellQuote(`https://${host}/agent/custom/bootstrap.sh`)} | sh -c '`), host)
+  assert.ok(c.startsWith(`curl -fsSL ${shellQuote(`https://${host}/agent/custom/oneclick.sh`)} | sh -c '`), host)
 }
 
 // Update commands: one per edition, none switches editions.

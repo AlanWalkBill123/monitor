@@ -2,9 +2,10 @@
 # Enhanced fork (Phase 11.1): the agent lifecycle against a real hub, as root
 # on a disposable runner (custom-ci only; it installs a system service). The
 # commands are the ones the panel shows (since 11.1.1 the 增强版 tab's one
-# command, its bootstrap served beside the test release), printed by web-admin/src/lib/editions.ts
-# itself; the installs go through this branch's install.sh and the agent
-# repository's bootstrap and installer, with throwaway test keys:
+# command, its script served beside the test release), printed by web-admin/src/lib/editions.ts
+# itself; the installs go through this branch's install.sh and one-command
+# script, and the agent repository's installer (and, for the independent
+# method, its bootstrap), with throwaway test keys:
 #
 #   fresh 增强版 install -> official update command refused -> 「Linux」 install
 #   (back to official) -> 增强版 update command refused -> 「Linux 增强版」 install
@@ -98,11 +99,18 @@ sed '1d;$d' "$A/scripts/custom-linux/bootstrap.sh" | awk -v k="$KEY" -v ed="$EDI
 	skip { next }
 	/^EDITION=/ { print "EDITION=" ed; next }
 	{ print }' >"$W/boot.sh"
-# Phase 11.1.1: as the hub serves it (/agent/custom/bootstrap.sh), wrapped as
-# the owner's file is, for the panel's one-command installation.
-{ echo "sh -s <<'MONITOR_ENHANCED'"; cat "$W/boot.sh"; echo MONITOR_ENHANCED; } >"$W/bootstrap.sh"
-BOOT_SHA=$(sha256sum "$W/bootstrap.sh" | cut -d' ' -f1)
-cp "$W/bootstrap.sh" "$W/r1/" && cp "$W/bootstrap.sh" "$W/r2/"
+# Phase 11.1.2: the one-command script, rendered as the hub renders it for
+# its pin (here each test release, for this test edition), served beside it.
+oneclick() { # DIR
+	m=$(sha256sum "$W/$1/$NAME-$ARCH.manifest" | cut -d' ' -f1)
+	v=$(sed -n 's/^version //p' "$W/$1/$NAME-$ARCH.manifest")
+	sed -e "s/^EDITION=custom-linux$/EDITION=$EDITION/" -e "s/@PIN_VERSION@/$v/" -e "s/@PIN_X86_64@/$m/" -e "s/@PIN_AARCH64@/$m/" \
+		"$ROOT/custom-linux-oneclick.sh" >"$W/$1/oneclick.sh"
+	grep -qx "EDITION=$EDITION" "$W/$1/oneclick.sh" || fail "the test edition was not set in the script"
+	sha256sum "$W/$1/oneclick.sh" | cut -d' ' -f1
+}
+SHA1=$(oneclick r1)
+SHA2=$(oneclick r2)
 
 # ---- the hub, and in front of it the relay a hub release would pin ----
 "$HUB" --listen "127.0.0.1:$PORT" --db "$DIR/hub.db" --themes "$DIR/themes" >"$DIR/hub.log" 2>&1 &
@@ -154,8 +162,8 @@ one_node() { [ "$(admin GET /api/nodes | jq '.nodes | length')" = 1 ] || fail "t
 # ---- the panel's own commands ----
 panel() { node --input-type=module -e "import * as e from '$ROOT/web-admin/src/lib/editions.ts'; console.log($1)"; }
 LINE2=$(panel "e.enhancedLine('$S', '$TOKEN', 'hub', '$V2')")
-INSTALL1=$(panel "e.enhancedCommand('$S', '$TOKEN', 'hub', '$V1', '$BOOT_SHA')")
-INSTALL2=$(panel "e.enhancedCommand('$S', '$TOKEN', 'hub', '$V2', '$BOOT_SHA')")
+INSTALL1=$(panel "e.enhancedCommand('$S', '$TOKEN', 'hub', '$V1', '$SHA1')")
+INSTALL2=$(panel "e.enhancedCommand('$S', '$TOKEN', 'hub', '$V2', '$SHA2')")
 OFFICIAL_INSTALL="curl -fsSL $S/install.sh | sh -s -- --server $S --token $TOKEN"
 OFFICIAL_UPDATE=$(panel "e.guardOfficial('curl -fsSL $S/install.sh | sh -s -- --upgrade')")
 ENHANCED_UPDATE=$(panel "e.enhancedUpgradeCommand('hub', '$V2')")

@@ -23,6 +23,17 @@
 //! agent's own verification and downgrade rule -- is unchanged. An owner who
 //! keeps the bootstrap independently still runs it with the data line, and
 //! then trusts nothing the hub serves.
+//!
+//! Phase 11.1.2: that bootstrap needs OpenSSL 3, which older systems (Ubuntu
+//! 20.04, Debian 11) lack. The command now runs `/agent/custom/oneclick.sh`
+//! instead: this hub's own script (`custom-linux-oneclick.sh`), rendered with
+//! the pinned release, which anchors a first install on the pinned manifest
+//! hash (CI verifies it against the owner's signature and provenance before a
+//! hub is released), has an installed Linux 增强版 agent verify the release
+//! before anything downloaded runs, then lets the release's own verifier
+//! check the signature and runs its installer with `--manifest-sha256`. It
+//! trusts this hub exactly as the bootstrap command did. The bootstrap is
+//! still served, unchanged, for commands copied from custom.10.
 
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -126,6 +137,7 @@ pub async fn versions(app: &App) -> serde_json::Value {
         "linux_latest": p.linux,
         "linux_relay": pin().map(|p| p.version),
         "linux_bootstrap": bootstrap().map(|_| BOOTSTRAP_SHA256),
+        "linux_oneclick": oneclick().map(|o| o.sha256.as_str()),
         "windows_latest": p.windows,
     })
 }
@@ -149,6 +161,44 @@ pub fn bootstrap() -> Option<&'static [u8]> {
         ok
     });
     ok.then_some(BOOTSTRAP)
+}
+
+// ---- Phase 11.1.2: the script the one-command installation runs ----
+
+/// The one-command installation script (`custom-linux-oneclick.sh`), with the
+/// pinned release filled in, and its SHA-256 for the panel's command.
+pub struct Oneclick {
+    pub text: String,
+    pub sha256: String,
+}
+
+/// Fills `template` with `pin`: the version and each architecture's manifest
+/// hash, the only release the script installs. Refuses a template whose
+/// placeholders are not exactly those, each once.
+pub fn render_oneclick(template: &str, pin: &Pin) -> Option<Oneclick> {
+    let fills = [
+        ("@PIN_VERSION@", pin.version.as_str()),
+        ("@PIN_X86_64@", pin.manifests[0].as_str()),
+        ("@PIN_AARCH64@", pin.manifests[1].as_str()),
+    ];
+    let mut text = template.to_owned();
+    for (mark, value) in fills {
+        if text.matches(mark).count() != 1 {
+            return None;
+        }
+        text = text.replace(mark, value);
+    }
+    // Run as `sh -c "$(cat)"` after the hash check, which hashes it as
+    // `printf '%s\n'` prints it: one final newline, no carriage return.
+    (!text.contains("@PIN_")).then_some(())?;
+    (text.ends_with('\n') && !text.ends_with("\n\n") && !text.contains('\r'))
+        .then(|| Oneclick { sha256: sha256_hex(text.as_bytes()), text })
+}
+
+/// The rendered script, if a release is pinned.
+pub fn oneclick() -> Option<&'static Oneclick> {
+    static ONE: std::sync::OnceLock<Option<Oneclick>> = std::sync::OnceLock::new();
+    ONE.get_or_init(|| render_oneclick(include_str!("../custom-linux-oneclick.sh"), &pin()?)).as_ref()
 }
 
 const REPO: &str = "AlanWalkBill123/agent";
@@ -255,6 +305,14 @@ pub async fn relay(State(app): State<Shared>, Path(file): Path<String>) -> Respo
         return match bootstrap() {
             Some(b) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], b).into_response(),
             None => api::answer(StatusCode::NOT_FOUND, "this hub's bundled bootstrap failed its check"),
+        };
+    }
+    if file == "oneclick.sh" {
+        return match oneclick() {
+            Some(o) => {
+                ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], o.text.clone()).into_response()
+            }
+            None => api::answer(StatusCode::NOT_FOUND, "this hub has no custom Linux agent release pinned"),
         };
     }
     let Some((arch, kind)) = classify(&file) else {
@@ -410,6 +468,31 @@ mod tests {
         assert!(text.contains("c826f2eb00a37af989a771107b9675b4680e96d3deb7b73ae778b2d3fd724eda"));
         assert!(text.contains("c3c7c89d2a70568585d3a52cbcc72a070f30711a8a51ef4804abfd9cc4212a25"));
         assert!(!text.contains('\t'), "spaces only");
+    }
+
+    #[test]
+    fn the_oneclick_script_carries_the_pinned_release() {
+        let p = pin().expect("custom-linux-agent.pin names a release");
+        let o = oneclick().expect("the one-command script renders with the pin");
+        assert!(o.text.contains(&format!("PIN_VERSION='{}'", p.version)));
+        assert!(o.text.contains(&format!("PIN_X86_64='{}'", p.manifests[0])));
+        assert!(o.text.contains(&format!("PIN_AARCH64='{}'", p.manifests[1])));
+        assert!(!o.text.contains("@PIN_"), "every placeholder filled");
+        assert_eq!(o.sha256, sha256_hex(o.text.as_bytes()));
+        assert!(!o.text.contains('\t') && !o.text.contains('\r'), "spaces only, no carriage return");
+        assert!(o.text.ends_with("exit \"$rc\"\n"), "ends with one newline, as the command hashes it");
+        // The anchor is the pinned hash, never one from the download; the
+        // installed agent is asked before anything downloaded runs.
+        let at = |s: &str| o.text.find(s).unwrap_or_else(|| panic!("{s} missing"));
+        assert!(at("= \"$PIN\" ]") < at("\"$INSTALLED_BIN\" verify-release"));
+        assert!(at("\"$INSTALLED_BIN\" verify-release") < at("\"$D/$B\" verify-release"));
+        assert!(at("\"$D/$B\" verify-release") < at("sh \"$D/install-custom.sh\""));
+        assert!(o.text.contains("--manifest-sha256 \"$PIN\""));
+        assert!(!o.text.contains("openssl"), "no OpenSSL");
+        let tmpl = include_str!("../custom-linux-oneclick.sh");
+        assert!(render_oneclick(&tmpl.replace("@PIN_AARCH64@", "x"), &p).is_none(), "a placeholder missing");
+        assert!(render_oneclick(&format!("{tmpl}@PIN_VERSION@\n"), &p).is_none(), "a placeholder twice");
+        assert!(render_oneclick(&format!("{tmpl}\n"), &p).is_none(), "two final newlines");
     }
 
     #[test]

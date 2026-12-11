@@ -287,10 +287,15 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
     return () => { live = false }
   }, [node.id])
 
-  // The 增强版 tab's data line, for the independent method under its command.
+  // The 增强版 tab's data line, for the independent method under its command:
+  // the owner's own bootstrap installs what the chosen source serves.
+  const lineVersion = sourceVersion(fork, source)
   const line = token && iface.valid && platform === "enhanced"
-    ? enhancedInstallLine(site, token, source, sourceVersion(fork, source), interval.flag, iface.flag)
+    ? enhancedInstallLine(site, token, source, lineVersion, interval.flag, iface.flag)
     : ""
+  // Phase 11.1.2: the command installs the release this hub pins, from either
+  // source; its script is the only one that can authenticate it.
+  const pinned = fork?.linux_relay ?? ""
   const command = !token
     ? ""
     : platform === "windows"
@@ -298,12 +303,12 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
       : !iface.valid
         ? ""
         : platform === "enhanced"
-          ? enhancedInstallCommand(site, token, source, sourceVersion(fork, source), fork?.linux_bootstrap ?? "", interval.flag, iface.flag)
+          ? enhancedInstallCommand(site, token, source, pinned, fork?.linux_oneclick ?? "", interval.flag, iface.flag)
           : installCommand(site, token, interval.flag, iface.flag)
   const placeholder = !token
     ? unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
     : !iface.valid ? "网卡名有误，改正后显示命令" : platform === "enhanced"
-      ? fork && !fork.linux_bootstrap ? "这个 hub 没有可用的引导脚本，请用下方「独立可信安装」" : "没有可安装的增强版版本"
+      ? fork && !(fork.linux_relay && fork.linux_oneclick) ? "这个 hub 没有固定可安装的增强版发布，请用下方「独立可信安装」" : "没有可安装的增强版版本"
       : ""
 
   async function rotate() {
@@ -341,14 +346,14 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
             <h3 className="text-sm font-medium">安装选项</h3>
             <IntervalOption option={interval} />
             {platform === "windows" ? <WindowsInstallNotes bundle={bundle} /> : <IfaceOption option={iface} />}
-            {platform === "enhanced" && <SourcePicker fork={fork} value={source} onPick={setSource} />}
+            {platform === "enhanced" && <SourcePicker fork={fork} value={source} onPick={setSource} pinned={!!fork?.linux_relay} />}
           </section>
           <section className="space-y-2 border-t pt-5">
             <h3 className="text-sm font-medium">安装命令</h3>
             <Command className={`max-h-40 min-h-24 ${command ? "" : "text-muted-foreground"}`}>
               {command || placeholder}
             </Command>
-            {platform === "enhanced" && <EnhancedSteps line={line} />}
+            {platform === "enhanced" && <EnhancedSteps line={line} lineVersion={lineVersion} />}
             {platform === "linux" && <LinuxInstallNote />}
           </section>
           <OptionRow title="换发凭证" hint="旧凭证立即作废，agent 掉线，需用新命令重装">

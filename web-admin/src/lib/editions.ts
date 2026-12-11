@@ -63,40 +63,42 @@ export function enhancedInstallLine(site: string, token: string, source: Source,
 export const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
 
 /**
- * Phase 11.1.1: the 「Linux 增强版」 tab's installation command, one paste in a
- * root shell, as the official tab's. It runs the owner-reviewed bootstrap this
- * hub bundles (`/agent/custom/bootstrap.sh`, the agent repository's file,
- * unchanged) with the line above as its argument, after checking the download
- * against the SHA-256 the hub reports: a truncated or altered transfer is
- * refused before anything runs. The bootstrap's inner lines (its first and last
- * wrap them for a pasted `sh -s`) then do everything they do for the owner's own
- * copy: check the signed manifest with the keys they carry, both files, the
- * installed agent's verdict, and only then run the installer.
+ * The 「Linux 增强版」 tab's installation command, one paste in a root shell, as
+ * the official tab's (Phase 11.1.1). Since Phase 11.1.2 it runs this hub's
+ * one-command script (`/agent/custom/oneclick.sh`, rendered with the release
+ * the hub pins) with the line above as its argument, after checking the
+ * download against the SHA-256 the hub reports: a truncated or altered
+ * transfer is refused before anything runs. The script anchors a first install
+ * on the pinned manifest hash, has an installed Linux 增强版 agent verify the
+ * release before any downloaded code runs, lets the release's own verifier
+ * check its signature, and only then runs its installer. It needs no OpenSSL.
+ * `version` is the pinned release, from either source.
  *
- * This trusts the hub for the bootstrap, as the official command trusts it for
- * install.sh. A hub that is itself compromised could serve another bootstrap
- * and write its hash here; the owner's independently kept bootstrap with the
- * line alone (独立可信安装) does not depend on the hub.
+ * This trusts the hub, as the official command trusts it for install.sh. A
+ * hub that is itself compromised could serve another script and write its hash
+ * here; the owner's independently kept bootstrap with the line alone
+ * (独立可信安装) does not depend on the hub.
  *
- * Everything runs under `sh -c`, whatever the root shell: the bootstrap is read
- * whole before the check, and nothing is left in the shell afterwards. The
- * program holds no single quote, and the download address and the line are
- * single-quoted words, never program text.
+ * Everything runs under `sh -c`, whatever the root shell: the script is read
+ * whole before the check, then run as `sh -c` text, never fed on standard
+ * input, and nothing is left in the shell afterwards. The program holds no
+ * single quote, and the download address and the line are single-quoted
+ * words, never program text.
  */
-export function enhancedCommand(server: string, token: string, source: Source, version: string, bootstrapSha256: string,
+export function enhancedCommand(server: string, token: string, source: Source, version: string, scriptSha256: string,
   interval?: number, iface?: string): string {
   const line = enhancedLine(server, token, source, version, interval, iface)
-  if (!line || !/^[0-9a-f]{64}$/.test(bootstrapSha256)) return ""
-  const check = `b=$(cat) && [ "$(printf "%s\\n" "$b" | sha256sum | cut -d" " -f1)" = ${bootstrapSha256} ] || `
-    + `{ echo "monitor-enhanced: 引导脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
-    + `printf "%s\\n" "$b" | sed "1d;\\$d" | sh -s -- "$1"`
+  if (!line || !/^[0-9a-f]{64}$/.test(scriptSha256)) return ""
+  const check = `b=$(cat) && [ "$(printf "%s\\n" "$b" | sha256sum | cut -d" " -f1)" = ${scriptSha256} ] || `
+    + `{ echo "monitor-enhanced: 安装脚本下载或校验失败。未做任何更改" >&2; exit 1; }; `
+    + `sh -c "$b" monitor-enhanced "$1"`
   // The address is quoted too: a URL host may hold `$`, `(`, `;`, `&` or a quote.
-  return `curl -fsSL ${shellQuote(`${server}/agent/custom/bootstrap.sh`)} | sh -c ${shellQuote(check)} sh ${shellQuote(line)}`
+  return `curl -fsSL ${shellQuote(`${server}/agent/custom/oneclick.sh`)} | sh -c ${shellQuote(check)} sh ${shellQuote(line)}`
 }
 
-export function enhancedInstallCommand(site: string, token: string, source: Source, version: string, bootstrapSha256: string,
+export function enhancedInstallCommand(site: string, token: string, source: Source, version: string, scriptSha256: string,
   interval?: number, iface?: string): string {
-  return enhancedCommand(provisioningSite(site), token, source, version, bootstrapSha256, interval, iface)
+  return enhancedCommand(provisioningSite(site), token, source, version, scriptSha256, interval, iface)
 }
 
 /** The installer each custom node keeps from its last verified install. */

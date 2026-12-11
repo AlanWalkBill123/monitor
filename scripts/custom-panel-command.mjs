@@ -56,8 +56,8 @@ if (source) {
   await until("the sources", `!!document.querySelector('[role=dialog] [role=group][aria-label="下载来源"]')`)
   await run(`${button(`document.querySelector('[role=dialog] [role=group][aria-label="下载来源"]')`, source)}.click()`)
 }
-// The tab's own command, not the one shown before the click: 增强版 fetches its bootstrap.
-const mark = JSON.stringify(edition === "Linux 增强版" ? "/agent/custom/bootstrap.sh" : edition === "Linux" ? "/install.sh |" : "install.ps1")
+// The tab's own command, not the one shown before the click: 增强版 fetches its script.
+const mark = JSON.stringify(edition === "Linux 增强版" ? "/agent/custom/oneclick.sh" : edition === "Linux" ? "/install.sh |" : "install.ps1")
 const pre = `document.querySelector("[role=dialog] pre")?.textContent ?? ""`
 await until("the command", `(${pre}).includes(${mark}) && (${source ? `(${pre}).includes(" source=" + ${JSON.stringify(source.toLowerCase())})` : "true"})`)
 const shown = await run(`document.querySelector("[role=dialog] pre").textContent`)

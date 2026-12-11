@@ -21,6 +21,8 @@ export type ForkAgents = {
   linux_relay: string | null
   /** SHA-256 of the bootstrap this hub bundles (Phase 11.1.1); absent from older hubs or if it failed its check. */
   linux_bootstrap?: string | null
+  /** SHA-256 of the one-command script this hub serves for its pinned release (Phase 11.1.2); absent from older hubs or without a pin. */
+  linux_oneclick?: string | null
   windows_latest: string
 }
 
@@ -64,9 +66,29 @@ export const sourceVersion = (fork: ForkAgents | undefined, s: Source) =>
   (s === "hub" ? fork?.linux_relay : fork?.linux_latest) ?? ""
 export const defaultSource = (fork: ForkAgents | undefined): Source => (fork?.linux_relay ? "hub" : "github")
 
-/** Only sources that have a version to offer are offered: a command never claims one its source does not serve. */
-export function SourcePicker({ fork, value, onPick }: { fork: ForkAgents | undefined; value: Source; onPick: (s: Source) => void }) {
+/**
+ * Only sources that have a version to offer are offered: a command never claims one its source does not serve.
+ * `pinned` (the install dialog, Phase 11.1.2): both sources download the release this hub pins, the only one
+ * the one-command installation can authenticate; a newer GitHub release is reached through the update page.
+ */
+export function SourcePicker({ fork, value, onPick, pinned = false }: {
+  fork: ForkAgents | undefined; value: Source; onPick: (s: Source) => void; pinned?: boolean
+}) {
   const options: { key: Source; label: string }[] = []
+  if (pinned && fork?.linux_relay) {
+    options.push({ key: "hub", label: "Hub 中转" }, { key: "github", label: "GitHub" })
+    const newer = fork.linux_latest && behind(fork.linux_relay, fork.linux_latest)
+    return (
+      <div className="space-y-1.5">
+        <Segments label="下载来源" value={value} onPick={onPick} options={options} />
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          安装版本 <span className="font-medium text-foreground">v{fork.linux_relay}</span>：这个 hub 固定的发布，两种来源下载的是同一份文件，都按 hub 固定的清单 SHA-256 核对。
+          Hub 中转：节点只需连得上这个 hub（含仅 IPv6 的机器）。GitHub：节点直接从 GitHub 下载。
+          {newer && <> GitHub 上已有更新的 v{fork.linux_latest}：安装后在「更新」页用「Linux 增强版」的命令升级。</>}
+        </p>
+      </div>
+    )
+  }
   if (fork?.linux_relay) options.push({ key: "hub", label: `Hub 中转 v${fork.linux_relay}` })
   if (fork?.linux_latest) options.push({ key: "github", label: `GitHub v${fork.linux_latest}` })
   if (options.length === 0) {
@@ -101,14 +123,16 @@ export function EnhancedInstallNotes() {
  * Under the 增强版 command: what it runs and what it trusts, and, collapsed, the
  * independent method -- the owner's own bootstrap with the line alone.
  */
-export function EnhancedSteps({ line }: { line: string }) {
+export function EnhancedSteps({ line, lineVersion }: { line: string; lineVersion: string }) {
   return (
     <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
       <p>
-        以 root 在 VPS 上粘贴执行即可。命令从这个 hub 取得 Linux 增强版引导脚本、核对它的 SHA-256 后运行；引导脚本用自带的公钥校验发布的签名和文件，全部通过后才运行安装器。节点需要 curl 和 OpenSSL 3。
+        以 root 在 VPS 上粘贴执行即可，节点只需 curl（不需要 OpenSSL）。命令从这个 hub 取得安装脚本、核对它的 SHA-256 后运行。
+        脚本按 hub 固定的清单 SHA-256 核对下载的发布和两个文件；机器上已有增强版时，先由已装的 agent 用它自己的公钥校验，通过前不运行任何下载的程序；
+        随后由发布自带的校验程序验证 Ed25519 签名，全部通过后才运行安装器。
       </p>
       <p>
-        与官方 agent 的安装命令一样，这条命令信任这个 hub：hub 本身被入侵时，它不能提供保护。
+        与官方 agent 的安装命令一样，这条命令信任这个 hub：hub 本身被入侵时，它不能提供保护（发布自带的校验程序也只由 hub 固定的哈希认证）。
       </p>
       <p>
         在机器上关闭或开启采集：<code>sh /opt/monitor/custom/current/install-custom.sh --exposure off</code>（或 <code>on</code>）。
@@ -123,9 +147,13 @@ export function EnhancedSteps({ line }: { line: string }) {
             不依赖 hub 的安装：以 root 运行你自己保存的<span className="font-medium text-foreground">「Linux 增强版引导脚本」</span>，按提示粘贴下面这一行。
             这一行只是参数，不会被当作命令执行；引导脚本和其中的公钥都来自你自己，hub 提供的内容都要经过它们校验。
           </p>
-          {line && <CopyCommand command={line} label="复制参数" />}
+          {line && <>
+            <p>这一行安装下载来源上的 v{lineVersion}。</p>
+            <CopyCommand command={line} label="复制参数" />
+          </>}
           <p>
             引导脚本不由面板提供：第一次使用时从 agent 仓库取得，核对其中两个公钥指纹与你自己的密钥记录一致后保存（例如存为 Termius 片段），以后每台机器都用它。
+            引导脚本需要 OpenSSL 3；没有 OpenSSL 3 的系统（如 Ubuntu 20.04）可在另一台机器上核验发布清单后，用安装器的 <code>--manifest-sha256</code> 安装。
             <a className="ml-1 underline underline-offset-2 hover:text-foreground" href={DOCS} target="_blank" rel="noreferrer">说明</a>
           </p>
         </div>

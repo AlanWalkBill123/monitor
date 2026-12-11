@@ -148,14 +148,30 @@ jobs:
           [ -f agent-src/scripts/custom-linux/bootstrap.sh ] || exit 0
           sudo scripts/custom-lifecycle-e2e.sh target/debug/monitor-hub agent-src "$RUNNER_TEMP/work" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Enhanced fork (Phase 11.1.1): the 「Linux 增强版」 installation command with
-  # the owner-signed releases themselves -- the pinned release through this
-  # hub's relay (nodes without GitHub) and from GitHub, the bundled bootstrap,
-  # the published 1.3.0.1 for the migration -- including the text the real
-  # dialog copies, run verbatim. Installs a system service, so on its own runner.
+  # Enhanced fork (Phase 11.1.1, 11.1.2): the 「Linux 增强版」 installation
+  # command with the owner-signed releases themselves -- the pinned release
+  # through this hub's relay (nodes without GitHub) and from GitHub, the
+  # one-command script, the published 1.3.0.1 for the migration -- including
+  # the text the real dialog copies, run verbatim. On the runner VM itself
+  # (host) and, as compatibility tests of each system's userland and init, in
+  # privileged containers with systemd or OpenRC on the runner's kernel.
   oneclick:
-    runs-on: ubuntu-24.04
+    name: oneclick (${{ matrix.target }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: host, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: ubuntu20, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: debian11, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: ubuntu24, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: debian12-noopenssl, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: alpine, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: host, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { target: ubuntu20, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { target: alpine, arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,8 +186,10 @@ jobs:
         working-directory: web-admin
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
       - run: cargo build
+      - run: sudo apt-get update -q && sudo apt-get install -yq strace jq
       - name: One-command installation end to end (production releases)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sudo env "PATH=$PATH" "GH_TOKEN=$GH_TOKEN" scripts/custom-oneclick-e2e.sh target/debug/monitor-hub | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$(uname -m)" = "${{ matrix.arch }}" ]
+          sudo env "PATH=$PATH" "GH_TOKEN=$GH_TOKEN" scripts/custom-oneclick-e2e.sh target/debug/monitor-hub "${{ matrix.target }}" | tee -a "$GITHUB_STEP_SUMMARY"
