@@ -67,6 +67,7 @@ expect() {
 	want=$1 what=$2
 	shift 2
 	rc=0
+	echo "      … $what"
 	eval "printf '%s\n' \"\${$#}\"" >"$W/cmd"
 	"$@" >"$W/out" 2>&1 || rc=$?
 	[ "$rc" = "$want" ] || fail "$what: exit $rc, expected $want"
@@ -110,7 +111,18 @@ traced() {
 	strace -f -qq -s 256 -e trace=execve -o "$W/trace" env https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
 		no_proxy=127.0.0.1,hub.test NO_PROXY=127.0.0.1,hub.test sh -c '"$@"; echo $? >"$0"' "$W/traced.rc" "$@" &
 	sp=$!
-	while [ ! -s "$W/traced.rc" ] && kill -0 "$sp" 2>/dev/null; do sleep 1; done
+	n=0
+	while [ ! -s "$W/traced.rc" ] && kill -0 "$sp" 2>/dev/null; do
+		n=$((n + 1))
+		if [ "$n" -gt 600 ]; then
+			echo "traced: no end after 600 s; processes and the trace's tail:" >&2
+			ps -o pid,ppid,stat,args 2>/dev/null >&2 || ps >&2
+			tail -n 15 "$W/trace" >&2
+			kill "$sp" 2>/dev/null || true
+			return 98
+		fi
+		sleep 1
+	done
 	sleep 1
 	kill "$sp" 2>/dev/null || true
 	wait "$sp" 2>/dev/null || true

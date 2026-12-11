@@ -37,7 +37,9 @@ SITE=https://hub.test
 CHROME_PORT=$((PORT + 2))
 AGENT=AlanWalkBill123/agent
 CTR=oneclick-$TARGET
-DIR=$(mktemp -d /var/tmp/oneclick.XXXXXX)
+# Outside /tmp and /var/tmp, which the node side searches for a leaked token:
+# the hub's own database holds it by design.
+DIR=$(mktemp -d /root/oneclick.XXXXXX)
 PIDS=""
 cleanup() {
 	status=$?
@@ -220,7 +222,7 @@ echo "copied from the dialog: $(echo "$COPIED" | sed "s/$TOKEN/<token>/g")"
 # ---- the machine the agent goes on ----
 export TARGET URL COOKIE ID TOKEN S CTL HUBCMD GHCMD COPIED RELAY LEGACY_SHA
 if [ "$TARGET" = host ]; then
-	LEGACY=$L sh "$ROOT/scripts/custom-oneclick-node.sh"
+	LEGACY=$L timeout 1800 sh "$ROOT/scripts/custom-oneclick-node.sh"
 else
 	case "$TARGET" in
 	ubuntu20) FROM=ubuntu:20.04 ;;
@@ -275,7 +277,7 @@ EOF
 	fi
 	docker exec "$CTR" curl -fsS -o /dev/null "$SITE/api/me" || fail "the container does not reach https://hub.test through its CA store"
 	docker exec -e TARGET -e URL -e COOKIE -e ID -e TOKEN -e S -e CTL -e HUBCMD -e GHCMD -e COPIED -e RELAY \
-		-e LEGACY=/legacy -e LEGACY_SHA "$CTR" sh /e2e/custom-oneclick-node.sh
+		-e LEGACY=/legacy -e LEGACY_SHA "$CTR" timeout 1800 sh /e2e/custom-oneclick-node.sh
 fi
 ! grep -qF "$TOKEN" "$DIR/hub.log" || fail "the token is in the hub's log"
 echo "all one-command end-to-end checks passed on $TARGET ($ARCH)"
