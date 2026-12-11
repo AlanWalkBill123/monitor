@@ -405,6 +405,41 @@ always. Then update `custom-linux-bootstrap.sh` here if the bootstrap changes
    data-line flow. Describe both: the hub's one command (trusts the hub) and
    the independent bootstrap (does not).
 
+## Pending: upstream's Linux commands leave the hub address unquoted
+
+Recorded at custom-v1.6.0.10 (2026-12-11), for a later fix here or a
+responsible report to upstream (monitor-probe/monitor). No release was made
+for it.
+
+- **Where:** upstream's `web-admin/src/lib/commands.ts`, `scriptCommand`.
+  Every command it builds puts the hub address into the shell unquoted, twice:
+  in the download address (`curl -fsSL ${site}/install.sh`) and as
+  `--server ${site}`. That covers the 「Linux」 tab's install, register,
+  uninstall and update commands, and the fork's `guardOfficial`, which wraps
+  the update command.
+- **Why it can matter:** the address is checked as an https domain entry
+  (`provisioningSite` in the panel, `https_domain` in `src/api.rs`), but URL
+  parsing allows `$`, `(`, `)`, `` ` ``, `;`, `&` and `'` in a host.
+  `--site https://a$(uname).example.com` produces a command that runs `uname`
+  when it is pasted on a node (shown for the 增强版 command before custom.10's
+  fix).
+- **Who can trigger it:** only the hub's own `--site` value, or the address the
+  admin's browser is actually on. Both are under the hub administrator's
+  control, and a real DNS name cannot contain these characters. So this is
+  hardening, not an exploitable hole from outside. Upstream's `install.sh`
+  itself is not affected.
+- **Fork side, done:** the 「Linux 增强版」 command quotes its download address
+  and its parameter line (custom-v1.6.0.10, `editions.ts`, tested with hostile
+  hosts). Windows commands quote with `psQuote`.
+- **Suggested fix**, preferably upstream so the fork carries no patch to an
+  upstream file: either quote both uses of `site` in `scriptCommand` (and keep
+  `--server` as one word), or accept only LDH host names (`[a-z0-9.-]`, after
+  the URL's own punycode conversion) in `provisioningSite` and `https_domain`.
+  The second also refuses such a `--site` at the hub. If fixed only here, keep
+  the change small, cover it in `api.test.ts` and the lifecycle test's
+  `OFFICIAL_INSTALL`, and record it among the conflict points for upstream
+  syncs.
+
 ## Verification record (Phase 6, 2026-12-02)
 
 **Live** means against the real upstream repositories. **Simulated** means a
