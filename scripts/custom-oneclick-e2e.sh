@@ -220,7 +220,7 @@ echo "copied from the dialog: $(echo "$COPIED" | sed "s/$TOKEN/<token>/g")"
 # ---- the machine the agent goes on ----
 export TARGET URL COOKIE ID TOKEN S CTL HUBCMD GHCMD COPIED RELAY LEGACY_SHA
 if [ "$TARGET" = host ]; then
-	LEGACY=$L "$ROOT/scripts/custom-oneclick-node.sh"
+	LEGACY=$L sh "$ROOT/scripts/custom-oneclick-node.sh"
 else
 	case "$TARGET" in
 	ubuntu20) FROM=ubuntu:20.04 ;;
