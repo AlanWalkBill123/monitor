@@ -1,0 +1,22 @@
+# Enhanced fork (Phase 12): loads the monitor-ai firewall rule at boot.
+# Install: copy monitor-ai-firewall.sh to /usr/local/sbin/ (0755, root),
+# this file to /etc/systemd/system/, then
+#   systemctl daemon-reload && systemctl enable --now monitor-ai-firewall
+# The nft mode runs BEFORE Docker, so a container restarted at boot never
+# publishes the AI port without the rule. (custom/AI.md)
+[Unit]
+Description=monitor-ai: AI port reachable only via NetBird
+Before=docker.service
+After=nftables.service
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=AI_PORT=28082 AI_IFACE=wt0 AI_FW_MODE=auto
+ExecStart=/usr/local/sbin/monitor-ai-firewall.sh apply
+ExecStop=/usr/local/sbin/monitor-ai-firewall.sh remove
+
+[Install]
+WantedBy=multi-user.target

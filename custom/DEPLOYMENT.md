@@ -40,8 +40,12 @@ because SQLite WAL keeps recent writes in `monitor.db-wal`.
 ```sh
 docker compose stop monitor
 docker run --rm -v <volume-name>:/data:ro -v "$PWD":/backup busybox \
-  tar -C /data -cf /backup/monitor-data-$(date +%F).tar .
+  tar -C /data --exclude ./monitor-ai.state -cf /backup/monitor-data-$(date +%F).tar .
 ```
+`--exclude ./monitor-ai.state` (custom.12 and later): the AI integration's
+state file stays out of backups, so a restore can be recognised and every AI
+credential voided (custom/AI.md, "备份与恢复"). On older hubs the file does not
+exist and the option changes nothing.
 `<volume-name>` is shown by `docker volume ls`. It is usually
 `<project>_<volume>`. For a bind mount, copy the host directory with
 `cp -a` while the hub is stopped.
@@ -97,10 +101,20 @@ survived.
 ```sh
 docker compose stop monitor
 docker run --rm -v <volume-name>:/data -v "$PWD":/backup busybox \
-  sh -c 'rm -rf /data/* && tar -C /data -xf /backup/monitor-data-<date>.tar && chown -R 65534:65534 /data'
+  sh -c 'rm -rf /data/* && tar -C /data -xf /backup/monitor-data-<date>.tar && rm -f /data/monitor-ai.state && chown -R 65534:65534 /data'
 # restore the previous image: line, then
 docker compose up -d monitor
 ```
+`rm -f /data/monitor-ai.state` makes sure a backup taken with an older
+procedure cannot bring the AI state back: custom.12 and later then void every
+AI credential at startup, and each must be reissued on 外部接入.
+
+**Rolling back from custom.12 or later to custom.11 or earlier:** first
+remove `--ai-listen`, `--ai-allow-peer` and `--ai-invalidate-all` from the
+compose `command:` (and the `28082` port line). Older hubs refuse unknown
+options and would not start. The `ai*` setting rows stay inert; 外部接入 →
+设置 has no cleanup to do first, but 「删除全部接入数据」 (API
+`DELETE /api/ai-admin/data`) removes them if wanted.
 This discards everything written after the backup: renewals, history and
 settings.
 

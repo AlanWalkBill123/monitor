@@ -132,6 +132,21 @@ function SettingsDialog({ s, onClose, onSaved }: { s: Status; onClose: () => voi
       setBusy(false)
     }
   }
+  // Before a rollback to a build without 外部接入, or to start over.
+  async function wipe() {
+    if (!window.confirm("删除全部凭据、访问日志和外部接入设置？所有凭据立即失效，且不可恢复。")) return
+    setBusy(true)
+    try {
+      await api("/ai-admin/data", { method: "DELETE" })
+      toast.success("已删除全部接入数据")
+      onSaved()
+      onClose()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   const num = (k: "global_per_min" | "history_per_min" | "audit_days") => (
     <Input type="number" value={c[k]} onChange={(e) => setC({ ...c, [k]: Number(e.target.value) })} />
   )
@@ -162,7 +177,10 @@ function SettingsDialog({ s, onClose, onSaved }: { s: Status; onClose: () => voi
             <p className="text-xs text-muted-foreground">经已配置的通知渠道发送。同一事件 6 小时内只通知一次（重复次数合并到下一条），所有安全通知每小时最多 6 条，其余记入访问日志。</p>
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter className="items-center">
+          <button type="button" className="mr-auto text-xs text-destructive underline-offset-2 hover:underline" disabled={busy} onClick={wipe}>
+            删除全部接入数据…
+          </button>
           <Button variant="outline" onClick={onClose}>取消</Button>
           <Button onClick={save} disabled={busy}>保存</Button>
         </DialogFooter>
