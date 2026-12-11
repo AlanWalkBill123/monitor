@@ -124,8 +124,16 @@ traced() {
 		sleep 1
 	done
 	sleep 1
+	# strace detaches on SIGTERM; one still attached to an agent that OpenRC's
+	# supervise-daemon started may not, so it is killed after ten seconds, and
+	# anything it left stopped is continued.
 	kill "$sp" 2>/dev/null || true
+	n=0
+	while kill -0 "$sp" 2>/dev/null && [ "$n" -lt 10 ]; do n=$((n + 1)); sleep 1; done
+	kill -9 "$sp" 2>/dev/null || true
 	wait "$sp" 2>/dev/null || true
+	# shellcheck disable=SC2046
+	kill -CONT $(pidof monitor-agent supervise-daemon 2>/dev/null) 2>/dev/null || true
 	return "$(cat "$W/traced.rc" 2>/dev/null || echo 99)"
 }
 ran() { grep -E 'execve\(' "$W/trace" | grep -v 'ENOENT' | grep -E "$1"; }

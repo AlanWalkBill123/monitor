@@ -186,7 +186,9 @@ jobs:
         working-directory: web-admin
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
       - run: cargo build
-      - run: sudo apt-get update -q && sudo apt-get install -yq strace jq
+      # A third-party repository on the runner image may fail to refresh;
+      # strace and jq come from Ubuntu's own.
+      - run: (sudo apt-get update -q || true) && sudo apt-get install -yq strace jq
       - name: One-command installation end to end (production releases)
         env:
           GH_TOKEN: ${{ github.token }}
