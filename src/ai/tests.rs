@@ -1161,3 +1161,132 @@ async fn mcp_2026_07_28_is_served_statelessly() {
     let mv = rpc(&m);
     assert!(m.status == StatusCode::BAD_REQUEST || mv["error"]["code"] == -32020, "{} {}", m.status, m.body);
 }
+
+/// Gate G-P evidence: seeded random inputs into every parser the AI listener
+/// has (the MCP JSON-RPC body, tool arguments, REST query strings, path ids,
+/// the Authorization header). None may produce a 500 or a panic.
+#[tokio::test]
+async fn random_inputs_never_panic_or_fail_internally() {
+    use rand::{Rng, SeedableRng};
+    let h = hub();
+    let (_, s) = issue(&h.app, all_nodes(), &EVERYTHING);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(12);
+    let router = super::router(h.app.clone());
+    let atoms = [
+        json!(null),
+        json!(true),
+        json!(-1),
+        json!(0),
+        json!(i64::MAX),
+        json!(1.5e300),
+        json!(""),
+        json!("7d"),
+        json!("x".repeat(300)),
+        json!([]),
+        json!({}),
+        json!([1, 2]),
+        json!({"a": {"b": [null]}}),
+        json!("\u{202e}\u{0000}"),
+    ];
+    let pick = |rng: &mut rand::rngs::StdRng| atoms[rng.random_range(0..atoms.len())].clone();
+    let tools = super::mcp::tool_names();
+    let keys = [
+        "node_id",
+        "range",
+        "limit",
+        "cursor",
+        "include_heatmap",
+        "target_id",
+        "since_days",
+        "days",
+        "group",
+        "status",
+        "include_changes",
+        "zzz",
+    ];
+    let mut served = 0;
+    for i in 0..1_500 {
+        let r = match i % 4 {
+            0 => {
+                // A tools/call with random arguments.
+                let mut args = serde_json::Map::new();
+                for _ in 0..rng.random_range(0..4) {
+                    args.insert(keys[rng.random_range(0..keys.len())].into(), pick(&mut rng));
+                }
+                let name = if rng.random_bool(0.9) {
+                    json!(tools[rng.random_range(0..tools.len())])
+                } else {
+                    pick(&mut rng)
+                };
+                let body = json!({ "jsonrpc": "2.0", "id": i, "method": "tools/call", "params": { "name": name, "arguments": args } });
+                req("POST", "/mcp", Some(&s))
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", "2025-11-25")
+                    .body(Body::from(body.to_string()))
+                    .unwrap()
+            }
+            1 => {
+                // Random bytes as an MCP body.
+                let n = rng.random_range(0..400);
+                let bytes: Vec<u8> = (0..n).map(|_| rng.random()).collect();
+                req("POST", "/mcp", Some(&s))
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .body(Body::from(bytes))
+                    .unwrap()
+            }
+            2 => {
+                // REST with random query strings and path ids.
+                let paths = [
+                    "/api/ai/v1/nodes",
+                    "/api/ai/v1/resources",
+                    "/api/ai/v1/network",
+                    "/api/ai/v1/exposure/changes",
+                    "/api/ai/v1/inspection",
+                    "/api/ai/v1/export",
+                    "/api/ai/v1/nodes/{x}/resources",
+                    "/api/ai/v1/nodes/{x}",
+                ];
+                let ids = ["1", "-1", "0", "99999999999999999999", "abc", "%00", "1.5"];
+                let p = paths[rng.random_range(0..paths.len())]
+                    .replace("{x}", ids[rng.random_range(0..ids.len())]);
+                let q: Vec<String> = (0..rng.random_range(0..4))
+                    .map(|_| {
+                        format!(
+                            "{}={}",
+                            [
+                                "range",
+                                "limit",
+                                "cursor",
+                                "node",
+                                "target",
+                                "since_days",
+                                "days",
+                                "sections",
+                                "heatmap"
+                            ][rng.random_range(0..9)],
+                            ["", "7d", "-5", "999999", "%ff", "a,b", "true", "o:9", "bzo6OQ"]
+                                [rng.random_range(0..9)]
+                        )
+                    })
+                    .collect();
+                req("GET", &format!("{p}?{}", q.join("&")), Some(&s)).body(Body::empty()).unwrap()
+            }
+            _ => {
+                // Random Authorization values.
+                let n = rng.random_range(0..80);
+                let v: String = (0..n).map(|_| char::from(rng.random_range(0x20u8..0x7f))).collect();
+                req("GET", "/api/ai/v1/", None).header("authorization", v).body(Body::empty()).unwrap()
+            }
+        };
+        h.app.ai.throttle.clear(peer().ip());
+        h.app.ai.limits.clear();
+        let got = send_to(&router, r).await;
+        assert_ne!(got.status, StatusCode::INTERNAL_SERVER_ERROR, "case {i}: {}", got.body);
+        if got.status == StatusCode::OK {
+            served += 1;
+        }
+    }
+    assert!(served > 300, "the generator reaches the handlers: {served}");
+}

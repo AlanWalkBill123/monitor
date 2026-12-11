@@ -177,6 +177,11 @@ pub struct Limits {
 }
 
 impl Limits {
+    #[cfg(test)]
+    pub fn clear(&self) {
+        self.buckets.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// Takes one token from `key`'s bucket, or answers how many seconds until
     /// one is available.
     pub fn take(&self, key: &str, per_min: u32, burst: u32, now: Instant) -> Result<(), u64> {
