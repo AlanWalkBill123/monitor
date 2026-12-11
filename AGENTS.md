@@ -132,10 +132,12 @@ Only these features exist on top of upstream:
    - Phase 11.1: the install dialog and the update page have three tabs
      (Linux, Linux 增强版, Windows; `lib/editions.ts`, `pages/Editions.tsx`).
      A node's edition comes from its hello, never its version number. The
-     增强版 tab shows one installation command (Phase 11.1.1): it runs the
-     owner-reviewed bootstrap the hub bundles (`custom-linux-bootstrap.sh`,
-     hash-checked; it trusts the hub as `install.sh` does), and keeps the
-     owner's independent bootstrap with the data line under 独立可信安装.
+     增强版 tab shows one installation command (Phase 11.1.1, 11.1.2): it
+     runs the hub's script rendered with the pinned release
+     (`custom-linux-oneclick.sh`, hash-checked, no OpenSSL; it trusts the hub
+     as `install.sh` does, an installed 增强版 agent verifies first), and
+     keeps the owner's independent bootstrap with the data line under
+     独立可信安装.
      The update commands never switch editions. Fresh Windows installs
      switch collection on; every other install and update keeps the node's
      setting.

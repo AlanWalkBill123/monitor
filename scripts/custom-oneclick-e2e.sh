@@ -241,17 +241,22 @@ RUN apk add --no-cache openrc curl ca-certificates jq strace && \\
 CMD ["sleep", "infinity"]
 EOF
 	else
+		# Debian 11's LTS ended in August 2026: its packages are on the archive.
+		SOURCES=""
+		[ "$TARGET" != debian11 ] || SOURCES="RUN printf 'deb http://archive.debian.org/debian bullseye main\\ndeb http://archive.debian.org/debian-security bullseye-security main\\n' >/etc/apt/sources.list && rm -f /etc/apt/sources.list.d/*"
 		cat >"$DIR/image/Dockerfile" <<EOF
 FROM $FROM
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv curl ca-certificates openssl jq strace procps && \\
+$SOURCES
+RUN apt-get -o Acquire::Check-Valid-Until=false update && apt-get install -y --no-install-recommends systemd systemd-sysv curl ca-certificates openssl jq strace procps && \\
     rm -rf /var/lib/apt/lists/* && \\
     systemctl mask systemd-logind.service getty.target console-getty.service systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOF
 	fi
-	docker build -q -t "oneclick-e2e:$TARGET" "$DIR/image" >/dev/null
+	docker build -t "oneclick-e2e:$TARGET" "$DIR/image" >"$DIR/build.log" 2>&1 || { tail -n 40 "$DIR/build.log"; fail "building the $TARGET image"; }
+	echo "image $TARGET: $FROM, $(docker run --rm "oneclick-e2e:$TARGET" sh -c '. /etc/os-release; echo "$PRETTY_NAME"; openssl version 2>/dev/null || echo no openssl')" | tr '\n' ' '; echo
 	set -- -d --name "$CTR" --privileged --network host --add-host hub.test:127.0.0.1 -v "$ROOT/scripts:/e2e:ro" -v "$L:/legacy:ro"
 	if [ "$TARGET" = alpine ]; then
 		docker run "$@" --init "oneclick-e2e:$TARGET" >/dev/null

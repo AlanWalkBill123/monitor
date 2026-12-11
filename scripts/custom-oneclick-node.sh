@@ -102,7 +102,11 @@ uninstall_all() {
 }
 official() { curl -fsSL "$S/install.sh" | sh -s -- --server "$S" --token "$TOKEN"; }
 # Every program started during a run, from strace: path and arguments.
-traced() { strace -f -qq -s 256 -e trace=execve -o "$W/trace" "$@"; }
+# Without GitHub, as nogithub (a function strace cannot run).
+traced() {
+	strace -f -qq -s 256 -e trace=execve -o "$W/trace" env https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+		no_proxy=127.0.0.1,hub.test NO_PROXY=127.0.0.1,hub.test "$@"
+}
 ran() { grep -E 'execve\(' "$W/trace" | grep -v 'ENOENT' | grep -E "$1"; }
 line_of() { grep -nE 'execve\(' "$W/trace" | grep -v ENOENT | grep -E "$1" | head -n 1 | cut -d: -f1; }
 # A shell running an installer (curl writing one, or sha256sum reading it, is not running it).
@@ -257,7 +261,7 @@ expect 0 "official install" official
 expect 0 "1.3.0.1 installer" sh "$LEGACY/install-custom.sh" --first-install --manifest-sha256 "$LEGACY_SHA" --exposure on
 [ "$(version)" = "1.3.0.1 custom-linux" ] || fail "installed $(version)"
 wait_for "1.3.0.1 online" 60 connected
-expect 0 "1.3.0.1 -> $RELAY" traced nogithub sh -c "$HUBCMD"
+expect 0 "1.3.0.1 -> $RELAY" traced sh -c "$HUBCMD"
 grep -q '本机已安装的增强版 agent v1.3.0.1 已校验此发布' "$W/out" || fail "the installed 1.3.0.1 agent did not verify"
 a=$(line_of "execve\\(\"$BIN\", \\[\"$BIN\", \"verify-release\"")
 b=$(line_of 'execve\("[^"]*/\.custom-oneclick-[^"]*/monitor-agent-custom-[^"]*", \[[^]]*"verify-release"')
@@ -285,7 +289,7 @@ esac
 EOF
 chmod 0755 "$W/stand-in"
 cp "$W/stand-in" "$BIN.e2e" && mv -f "$BIN.e2e" "$BIN"
-expect 1 "installed agent refuses" traced nogithub sh -c "$HUBCMD"
+expect 1 "installed agent refuses" traced sh -c "$HUBCMD"
 grep -q '本机已安装的增强版 agent 拒绝了这个发布' "$W/out" || fail "no refusal reported"
 ran "execve\\(\"$BIN\", \\[\"$BIN\", \"verify-release\"" >/dev/null || fail "the installed agent was not asked"
 ran 'execve\("[^"]*/curl"' >/dev/null || fail "nothing was downloaded (the refusal must follow the download checks)"
@@ -296,7 +300,7 @@ pass "installed agent refuses: no downloaded verifier, binary or installer execu
 # 12. An installed 增强版 newer than the pin: refused before any download.
 sed -i "s/^version) echo \"monitor-agent $RELAY/version) echo \"monitor-agent 9.9.9.9/" "$W/stand-in"
 cp "$W/stand-in" "$BIN.e2e" && mv -f "$BIN.e2e" "$BIN"
-expect 1 "installed is newer" traced nogithub sh -c "$HUBCMD"
+expect 1 "installed is newer" traced sh -c "$HUBCMD"
 grep -q '本机已是更新的 Linux 增强版 v9.9.9.9' "$W/out" && grep -q '「更新」里「Linux 增强版」页的命令' "$W/out" || fail "no downgrade refusal"
 ! ran 'execve\("[^"]*/curl"' >/dev/null || fail "downloaded although it would be a downgrade"
 nothing_downloaded_ran

@@ -23,8 +23,9 @@
 # with nothing changed, and nothing weaker is ever tried instead:
 #   1. parameters checked; only the pinned version; no downgrade of an
 #      installed, newer Linux 增强版 agent
-#   2. a root-only staging directory under /opt/monitor, whose parents are
-#      root-owned and writable by root alone
+#   2. a root-only staging directory under /opt/monitor, which must be
+#      root-owned and writable by root alone, as must its parents (or be
+#      root-owned with the sticky bit)
 #   3. the release downloaded (hub relay or GitHub; TLS as curl verifies it)
 #   4. the manifest's SHA-256 against the pinned value (never one from the
 #      download source); its layout, name, edition, architecture, version;
@@ -145,18 +146,25 @@ if [ -n "$INSTALLED_VERSION" ] && newer "$INSTALLED_VERSION" "$PIN_VERSION"; the
 fi
 
 # ---- 2. a root-only staging directory ----
-# Each directory on the way must be a real directory, owned by root and
-# writable by root alone: nobody else can swap what is downloaded or run.
+# Each directory on the way must be a real directory owned by root, which no
+# one else can write to -- or, above /opt/monitor, one with the sticky bit
+# (as /tmp has), in which no one else can rename or replace root's entries:
+# nobody but root can swap what is downloaded or run.
 safe_dir() {
     [ -d "$1" ] && [ ! -L "$1" ] &&
         [ -n "$(find "$1" -maxdepth 0 -type d -user 0 ! -perm -0020 ! -perm -0002 2>/dev/null)" ]
 }
+safe_parent() {
+    safe_dir "$1" || { [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ -n "$(find "$1" -maxdepth 0 -type d -user 0 -perm -1000 2>/dev/null)" ]; }
+}
+perms() { ls -ld "$1" 2>/dev/null | awk '{ print $1, $3 }'; }
 for p in / /opt; do
     [ -e "$p" ] || continue
     # /opt may be a root-owned link (to /var/opt, say): its target is checked.
     q=$(cd -P "$p" 2>/dev/null && pwd -P) || die "$p 无法访问。未做任何更改"
     while :; do
-        safe_dir "$q" || die "$q 不是只有 root 可写的目录，不在其下安装。未做任何更改"
+        safe_parent "$q" || die "$q（$(perms "$q")）不是只有 root 可写的目录，不在其下安装。未做任何更改"
         [ "$q" = / ] && break
         q=$(dirname "$q")
     done
@@ -169,7 +177,7 @@ if [ ! -e "$ROOT" ] && [ ! -L "$ROOT" ]; then
     mkdir -m 0755 "$ROOT"
     MADE_ROOT=1
 fi
-safe_dir "$ROOT" || die "$ROOT 不是只有 root 可写的目录（或是符号链接），不在其下安装。未做任何更改"
+safe_dir "$ROOT" || die "$ROOT（$(perms "$ROOT")）不是只有 root 可写的目录（或是符号链接），不在其下安装。未做任何更改"
 D=$(mktemp -d "$ROOT/.custom-oneclick-XXXXXX") || die "无法创建临时目录。未做任何更改"
 [ -n "$(find "$D" -maxdepth 0 -type d -user 0 -perm 0700 2>/dev/null)" ] && [ ! -L "$D" ] ||
     die "临时目录 $D 不是 root 独占的目录。未做任何更改"

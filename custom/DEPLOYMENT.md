@@ -318,6 +318,19 @@ settings.
 - **Rolling back from custom.10 to custom.9:** change the image in place.
   Nodes are unaffected; custom.9 shows the data line again.
 
+- `v1.6.0-custom.10` → `v1.6.0-custom.11` (one-command 增强版 installation
+  without OpenSSL 3, Phase 11.1.2) is a drop-in image change, with the same
+  schema (15) and the same pinned agents (custom Linux 1.3.0.2, Windows
+  1.3.0.2):
+  - The 「Linux 增强版」 command runs `/agent/custom/oneclick.sh`, rendered
+    with the pinned release, and installs the pinned version from either
+    source. `/agent/custom/bootstrap.sh` is still served for commands copied
+    from custom.10. Nothing changes on any node because the hub is upgraded.
+  - No new `setting` row.
+- **Rolling back from custom.11 to custom.10:** change the image in place.
+  Nodes are unaffected; custom.10's command needs OpenSSL 3 on the node
+  again.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

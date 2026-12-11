@@ -215,31 +215,72 @@ the workflow's.
   → 增强版, update, up-to-date update, collection off kept. Run it on every
   upstream sync branch: it is the contract between upstream's `install.sh`
   and the custom flow.
-- **One command (Phase 11.1.1).** The 增强版 tab shows one installation
-  command, like the official tab. The hub bundles the owner-reviewed
-  bootstrap byte for byte (`custom-linux-bootstrap.sh`, the agent's
-  `scripts/custom-linux/bootstrap.sh` at the pinned release's commit;
-  `BOOTSTRAP_SHA256` in `src/custom_agent.rs`) and serves it at
-  `/agent/custom/bootstrap.sh`. The command downloads it, checks that SHA-256,
-  and runs its inner lines with the data line as the argument (the download
-  address and the line are single-quoted words, so nothing in a `--site` host
-  or a token is shell syntax); the bootstrap
-  then verifies the signed release exactly as before. **It trusts the hub,**
-  as `install.sh` does: a compromised hub could serve another bootstrap and
-  write its hash into the command. The independent method -- the owner's own
+- **One command (Phase 11.1.1, 11.1.2).** The 增强版 tab shows one
+  installation command, like the official tab. Since custom.11 it runs the
+  hub's own script, `custom-linux-oneclick.sh`, which the hub renders with
+  the pinned release (version and both manifest hashes from
+  `custom-linux-agent.pin`) and serves at `/agent/custom/oneclick.sh`; its
+  SHA-256 is in `/api/version` (`fork_agents.linux_oneclick`) and in the
+  command. The command downloads it, checks that SHA-256 and runs it as
+  `sh -c` text with the data line as its argument (the download address and
+  the line are single-quoted words, so nothing in a `--site` host or a token
+  is shell syntax). The script needs curl and standard tools, **no
+  OpenSSL**, and runs, in this order, each step only after the last passed:
+  1. the line's words; only the pinned version; an installed 增强版 newer
+     than the pin is refused (no downgrade) and pointed to the update command;
+  2. a root-only staging directory, `/opt/monitor/.custom-oneclick-*`
+     (0700), after checking that `/`, `/opt` (or its target) and
+     `/opt/monitor` are real directories, root-owned and writable by root
+     alone;
+  3. the download (Hub 中转 or GitHub; curl's own TLS verification);
+  4. the manifest's SHA-256 against the **pinned** value (never one from the
+     download source), its layout, name, edition, architecture, version,
+     both files by size and hash, a 64-byte signature;
+  5. an installed 增强版 agent's `verify-release` (its own keys, revocation,
+     downgrade rule) -- before any downloaded program runs;
+  6. the downloaded agent's `verify-release`: the Ed25519 signature with the
+     release's production keys (the binary is authenticated by step 4);
+  7. the downloaded installer with `--first-install --manifest-sha256 <pin>`,
+     which checks it all again and installs, switches or does nothing.
+
+  **Trust.** It trusts the hub, as `install.sh` does. For a fresh install
+  or a switch from the official agent, the pinned manifest hash is the
+  anchor; custom-build verifies each pinned hash against the owner's
+  signature and build provenance before a hub is released, but a hub that is
+  compromised at run time could serve another script and hash, and then the
+  release's verifier (authenticated only by that hash) protects nothing
+  either. On a 增强版 machine, the installed agent's verdict comes first and
+  cannot be overruled by the hub. The independent method -- the owner's own
   saved bootstrap with the data line alone -- stays in the dialog, collapsed,
-  under 独立可信安装.
-  - Updating the bootstrap (a new agent release that changes it): copy the
-    file from the agent tag into `custom-linux-bootstrap.sh`, update
-    `BOOTSTRAP_SHA256` and the hub tests together, after review.
-    custom-build refuses a bundled file that differs from the agent's at the
-    pinned commit.
-  - `scripts/custom-oneclick-e2e.sh` (custom-ci job `oneclick`) runs the
-    command with the owner-signed releases: fresh install and repeat without
-    GitHub, collection off kept, tampered bootstrap, signature, binary and
-    installer and missing files refused, 增强版 → official → (failed start
-    rolled back) → 增强版, the GitHub source, 1.3.0.1 → pinned version, the
-    text the real dialog copies run verbatim, and BusyBox ash.
+  under 独立可信安装; it still needs OpenSSL 3 (on older systems: verify the
+  manifest elsewhere and run the installer with `--manifest-sha256`).
+  - **Versions.** The command installs only the pinned version, from either
+    source. A newer GitHub release is reached with the update page's
+    增强版 command (verified by the installed agent); the dialog says so.
+  - **A new pin** needs nothing here: the script is rendered from the pin.
+    Changing the script is a reviewed hub change; its Rust test checks the
+    order above and the absence of OpenSSL.
+  - The owner's bootstrap (`custom-linux-bootstrap.sh`, custom.10) is still
+    served unchanged at `/agent/custom/bootstrap.sh` for commands copied
+    from custom.10; custom-build still compares it with the agent's file at
+    the pinned commit.
+  - `scripts/custom-oneclick-e2e.sh HUB TARGET` (custom-ci job `oneclick`,
+    a matrix) runs the command with the owner-signed releases on the runner
+    VMs (x86_64, aarch64) and, as compatibility tests, in privileged
+    containers on the runner's kernel: Ubuntu 20.04 and Debian 11 (OpenSSL
+    1.1.1), Ubuntu 24.04, Debian 12 without `openssl`, Alpine with OpenRC
+    (x86_64; Ubuntu 20.04 and Alpine also aarch64). The node side is
+    `scripts/custom-oneclick-node.sh`: custom.10's command refused on OpenSSL
+    1.1; fresh install and repeat without GitHub; collection off kept;
+    tampered script, manifest, signature, binary and installer and missing
+    files refused; on the official agent a bad signature refused by the
+    release's verifier; 增强版 → official → (failed start rolled back) →
+    增强版; the GitHub source; 1.3.0.1 → pin with the order of checks traced
+    (strace); an installed agent's refusal stopping every downloaded program
+    (strace); a newer installed agent not downgraded; the text the real
+    dialog copies, run verbatim. The node's connection is confirmed in the
+    hub except for the verbatim command, whose test certificate the agent's
+    compiled-in roots do not trust (exit 3).
 
 The hub never bundles an unreleased or unverified agent. Release builds only
 take `windows-agent.pin`. Test builds (`--artifact`, `WINDOWS_AGENT_TEST_BUILD`)
