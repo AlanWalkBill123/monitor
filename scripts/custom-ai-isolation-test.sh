@@ -194,7 +194,8 @@ probe() {
 
 check() {
 	local label=$1 state=$2 tok
-	tok=$(cat "$W/token")
+	# The refused-start stage runs before any credential exists.
+	tok=$(cat "$W/token" 2>/dev/null || true)
 	local none="timeout refused closed"
 	case $state in
 	isolated)
