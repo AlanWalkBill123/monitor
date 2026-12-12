@@ -21,7 +21,8 @@ trap 'docker rm -f $NAME >/dev/null 2>&1 || true; docker volume rm $VOL >/dev/nu
 docker volume rm $VOL >/dev/null 2>&1 || true
 
 # run IMAGE [--ai-allow-peer ...]: the AI port is reached on the container's
-# bridge address, so the hub's TCP peer is the bridge gateway.
+# bridge address, so the hub's TCP peer is the bridge gateway (inside
+# --ai-allow-peer 172.16.0.0/12).
 run() {
 	local image=$1
 	shift
@@ -29,7 +30,6 @@ run() {
 	docker run -d --name $NAME -v $VOL:/data -p $MAIN:28080 "$image" --ai-listen 0.0.0.0:28082 "$@" >/dev/null
 	for _ in $(seq 60); do curl -fsS -o /dev/null "http://$MAIN/api/me" 2>/dev/null && break; sleep 1; done
 	IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $NAME)
-	GW=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' $NAME)
 	local pw
 	pw=$(docker logs $NAME 2>&1 | sed -n 's/.*Emergency password: //p' | head -1)
 	if [ -n "$pw" ]; then echo "$pw" >"$W/pw"; fi

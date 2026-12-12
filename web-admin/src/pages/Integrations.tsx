@@ -466,9 +466,9 @@ function Credentials({ s, reload, onSecret }: { s: Status; reload: () => void; o
                     {c.status === "active" && c.needs_confirmation && <Badge variant="outline" className="ml-1 border-near/40 text-near">待确认</Badge>}
                     {c.status === "void" && <div className="text-xs text-muted-foreground">{VOID_REASON[c.void_reason] ?? c.void_reason}</div>}
                   </td>
-                  <td className="px-3 py-2 whitespace-nowrap text-right">
+                  <td className="px-3 py-2 text-right">
                     {c.status === "active" ? (
-                      <div className="flex justify-end gap-1">
+                      <div className="flex min-w-36 flex-wrap justify-end gap-1">
                         {c.needs_confirmation && <Button size="sm" variant="ghost" className="h-7 px-2 text-near" onClick={() => setConfirming(c)}><CheckCircle2 className="size-3.5" />确认</Button>}
                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setDialog({ edit: c })}>编辑</Button>
                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => { setGrace("0"); setRotate(c) }}><RotateCw className="size-3.5" />轮换</Button>
@@ -562,7 +562,7 @@ function Log({ s }: { s: Status }) {
                 <td className="max-w-52 px-3 py-1.5 font-mono text-xs break-all">{e.args}</td>
                 <td className="px-3 py-1.5">{e.reason ? "" : e.nodes}</td>
                 <td className="px-3 py-1.5 whitespace-nowrap">
-                  {e.reason ? <span className={e.reason === "switch" ? "" : "text-near"}>{REASON[e.reason] ?? e.reason}{e.count > 1 ? ` ×${e.count}` : ""}</span> : <span>成功</span>}
+                  {e.reason ? <span className={e.reason === "switch" || e.reason === "confirmed" ? "" : "text-near"}>{REASON[e.reason] ?? e.reason}{e.count > 1 ? ` ×${e.count}` : ""}</span> : <span>成功</span>}
                   {e.status ? <span className="ml-1 text-xs text-muted-foreground">{e.status}</span> : null}
                 </td>
                 <td className="px-3 py-1.5 whitespace-nowrap">{e.ms} ms</td>

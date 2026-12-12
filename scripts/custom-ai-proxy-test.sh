@@ -130,7 +130,7 @@ done
 
 # The hub logs the proxy as the peer, never a forwarded address.
 admin GET '/api/ai-admin/audit?limit=300' >"$W/audit.json"
-peers=$(jq -r '[.events[] | .ip] | unique | join(",")' "$W/audit.json")
+peers=$(jq -r '[.events[] | select(.ip != "") | .ip] | unique | join(",")' "$W/audit.json")
 row "peers in the access log" "$peers" "$NGINX,$CADDY"
 row "203.0.113.9 anywhere in the access log" "$(grep -c 203.0.113.9 "$W/audit.json" || true)" 0
 
