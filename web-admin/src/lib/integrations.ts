@@ -53,7 +53,7 @@ export type Status = {
   /** Unconfirmed credentials from before custom.13 are refused on this listener. */
   legacy_blocked: boolean
   refused_peers: number
-  connections: { open: number; max: number; refused_full: number }
+  connections: { open: number; max: number; per_peer: number; refused_full: number }
   state_problem: string
   credentials: Credential[]
   today: { served: number; refused: number; rate_limited: number }

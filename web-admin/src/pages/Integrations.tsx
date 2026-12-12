@@ -120,7 +120,7 @@ function Header({ s, reload, onSettings }: { s: Status; reload: () => void; onSe
       <Connection s={s} />
       <div className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <span>今日 请求 <b>{s.today.served}</b> · 拒绝 <b>{s.today.refused}</b> · 限流 <b>{s.today.rate_limited}</b></span>
-        <span>连接 <b>{s.connections.open}</b>/{s.connections.max} · 满额拒绝 {s.connections.refused_full} 次</span>
+        <span title={`总计最多 ${s.connections.max} 个，单个地址最多 ${s.connections.per_peer} 个`}>连接 <b>{s.connections.open}</b>/{s.connections.max} · 满额拒绝 {s.connections.refused_full} 次</span>
         {s.source_restriction === "ranges" && <span>来源限制拒绝连接 {s.refused_peers} 次</span>}
       </div>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-xs text-muted-foreground">

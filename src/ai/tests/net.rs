@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::super::serve::{HEAD_TIMEOUT, MAX_CONNECTIONS};
+use super::super::serve::{HEAD_TIMEOUT, MAX_CONNECTIONS, MAX_PER_PEER};
 use super::super::Cidr;
 use super::*;
 
@@ -72,39 +72,73 @@ async fn closed_after(mut s: TcpStream, limit: Duration) -> Option<Duration> {
 
 const PROBE: &[u8] = b"GET /api/ai/v1/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
 
-/// Past MAX_CONNECTIONS a new connection is closed at accept, before a byte
-/// is read, and counted; once one closes, the next is served. The main
-/// listener is not involved.
+/// A connection from `src` (any 127.0.0.0/8 address on Linux loopback).
+async fn connect_from(src: [u8; 4], port: u16) -> TcpStream {
+    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+    sock.bind(std::net::SocketAddr::from((src, 0))).unwrap();
+    sock.connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await.unwrap()
+}
+
+async fn wait_open(app: &Shared, n: usize) {
+    for _ in 0..200 {
+        if app.ai.open.load(Ordering::Relaxed) == n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(app.ai.open.load(Ordering::Relaxed), n);
+}
+
+async fn probe_from(src: [u8; 4], port: u16) -> String {
+    let mut s = connect_from(src, port).await;
+    let _ = s.write_all(PROBE).await;
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One address can hold at most MAX_PER_PEER connections: past that its new
+/// connections are closed at accept while another address is served.
+#[tokio::test]
+async fn one_address_cannot_hold_more_than_its_share() {
+    let h = hub();
+    let port = start(&h.app, vec![]).await;
+    let mut held = Vec::new();
+    for _ in 0..MAX_PER_PEER {
+        held.push(connect_from([127, 0, 3, 1], port).await);
+    }
+    wait_open(&h.app, MAX_PER_PEER as usize).await;
+    let t = Instant::now();
+    assert_eq!(probe_from([127, 0, 3, 1], port).await, "");
+    assert!(t.elapsed() < Duration::from_secs(2));
+    assert!(probe_from([127, 0, 3, 2], port).await.starts_with("HTTP/1.1 401"), "another address");
+    drop(held.pop());
+    wait_open(&h.app, MAX_PER_PEER as usize - 1).await;
+    assert!(probe_from([127, 0, 3, 1], port).await.starts_with("HTTP/1.1 401"), "a slot freed");
+    no_panics();
+}
+
+/// Past MAX_CONNECTIONS in all a new connection is closed at accept, before
+/// a byte is read, and counted; once one closes, the next is served. The
+/// main listener is not involved.
 #[tokio::test]
 async fn connections_past_the_cap_are_closed_at_accept() {
     crate::raise_open_files();
     let h = hub();
     let port = start(&h.app, vec![]).await;
     let mut held = Vec::new();
-    for _ in 0..MAX_CONNECTIONS {
-        held.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    for i in 0..MAX_CONNECTIONS {
+        let src = [127, 0, 4, 1 + (i / MAX_PER_PEER as usize) as u8];
+        held.push(connect_from(src, port).await);
     }
-    for _ in 0..100 {
-        if h.app.ai.open.load(Ordering::Relaxed) == MAX_CONNECTIONS {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(h.app.ai.open.load(Ordering::Relaxed), MAX_CONNECTIONS);
+    wait_open(&h.app, MAX_CONNECTIONS).await;
     let t = Instant::now();
-    let reply = raw(port, PROBE).await;
+    let reply = probe_from([127, 0, 4, 200], port).await;
     assert!(reply.is_empty() && t.elapsed() < Duration::from_secs(2), "{reply:?}");
     assert_eq!(h.app.ai.refused_full.load(Ordering::Relaxed), 1);
     drop(held.pop());
-    let mut served = String::new();
-    for _ in 0..50 {
-        served = raw(port, PROBE).await;
-        if !served.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(served.starts_with("HTTP/1.1 401"), "{served}");
+    wait_open(&h.app, MAX_CONNECTIONS - 1).await;
+    assert!(probe_from([127, 0, 4, 200], port).await.starts_with("HTTP/1.1 401"));
     no_panics();
 }
 

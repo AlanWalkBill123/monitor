@@ -64,6 +64,7 @@ pub async fn status(_: Admin, State(app): State<Shared>) -> Response {
         "connections": {
             "open": app.ai.open.load(std::sync::atomic::Ordering::Relaxed),
             "max": super::serve::MAX_CONNECTIONS,
+            "per_peer": super::serve::MAX_PER_PEER,
             "refused_full": app.ai.refused_full.load(std::sync::atomic::Ordering::Relaxed),
         },
         "state_problem": broken,

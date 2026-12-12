@@ -11,8 +11,12 @@
 //!   however few cores the host has. The query layer and the database are
 //!   shared, which is why concurrent queries are capped separately
 //!   (`IN_FLIGHT` in `mod.rs`).
-//! - **[`MAX_CONNECTIONS`] connections at once.** Past it a new connection is
-//!   closed at accept, before a byte is read; the counter shows on 外部接入.
+//! - **[`MAX_CONNECTIONS`] connections at once, [`MAX_PER_PEER`] from one
+//!   address** (IPv6 by /64). Past either a new connection is closed at
+//!   accept, before a byte is read; the counter shows on 外部接入. The
+//!   per-address cap keeps one client that trickles request heads from
+//!   holding every slot; many addresses together can still fill them, which
+//!   a reverse proxy or the network has to absorb (custom/AI.md, "公网暴露评审").
 //! - **Request heads**: [`HEAD_TIMEOUT`] to send one, whether the first or
 //!   the next on a kept-alive connection (hyper's header read timeout), at
 //!   most [`MAX_HEAD`] bytes and [`MAX_HEADERS`] fields (431 past either).
@@ -26,9 +30,10 @@
 //!   does not arise; an HTTP/2 preface is a malformed request (custom/AI.md,
 //!   "公网暴露评审").
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -38,6 +43,10 @@ use super::Cidr;
 use crate::Shared;
 
 pub const MAX_CONNECTIONS: usize = 256;
+/// Connections at once from one address (IPv6: one /64). Behind a reverse
+/// proxy every request shares the proxy's address; 32 is far above what the
+/// in-flight ceiling (8) lets it use.
+pub const MAX_PER_PEER: u32 = 32;
 pub const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_HEAD: usize = 16 * 1024;
 pub const MAX_HEADERS: usize = 64;
@@ -100,6 +109,40 @@ pub fn admitted(peers: &[Cidr], peer: &SocketAddr) -> bool {
     peers.is_empty() || peers.iter().any(|c| c.contains(peer.ip()))
 }
 
+/// Open connections per address, released when a connection ends.
+#[derive(Default)]
+struct PerPeer(Mutex<HashMap<IpAddr, u32>>);
+
+impl PerPeer {
+    fn key(ip: IpAddr) -> IpAddr {
+        match super::canonical(ip) {
+            IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & (!0u128 << 64)).into()),
+            v4 => v4,
+        }
+    }
+
+    fn take(&self, ip: IpAddr) -> bool {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.entry(Self::key(ip)).or_insert(0);
+        if *n >= MAX_PER_PEER {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+
+    fn give(&self, ip: IpAddr) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let k = Self::key(ip);
+        if let Some(n) = m.get_mut(&k) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&k);
+            }
+        }
+    }
+}
+
 /// The accept loop. Returns only if the listener's socket fails for good,
 /// which it does not: accept errors are waited out as on the main listener.
 pub async fn serve(app: Shared, listener: tokio::net::TcpListener, router: Router, peers: Vec<Cidr>) {
@@ -117,6 +160,7 @@ pub async fn serve(app: Shared, listener: tokio::net::TcpListener, router: Route
         .max_header_size(MAX_HEAD)
         .max_headers(MAX_HEADERS);
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let per_peer = Arc::new(PerPeer::default());
     let accepts = crate::recurring::Recurring::new("accepting an AI connection");
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -134,7 +178,13 @@ pub async fn serve(app: Shared, listener: tokio::net::TcpListener, router: Route
             drop(stream);
             continue;
         }
+        if !per_peer.take(peer.ip()) {
+            app.ai.refused_full.fetch_add(1, Ordering::Relaxed);
+            drop(stream);
+            continue;
+        }
         let Ok(slot) = slots.clone().try_acquire_owned() else {
+            per_peer.give(peer.ip());
             app.ai.refused_full.fetch_add(1, Ordering::Relaxed);
             drop(stream);
             continue;
@@ -146,7 +196,7 @@ pub async fn serve(app: Shared, listener: tokio::net::TcpListener, router: Route
             req
         });
         let conn = http1.serve_connection(TokioIo::new(stream), TowerToHyperService::new(service));
-        let (held, gauge) = (app.clone(), slots.clone());
+        let (held, gauge, peers_held) = (app.clone(), slots.clone(), per_peer.clone());
         tokio::spawn(async move {
             let mut conn = std::pin::pin!(conn);
             if tokio::time::timeout(LIFETIME, conn.as_mut()).await.is_err() {
@@ -154,6 +204,7 @@ pub async fn serve(app: Shared, listener: tokio::net::TcpListener, router: Route
                 let _ = tokio::time::timeout(LIFETIME_GRACE, conn).await;
             }
             drop(slot);
+            peers_held.give(peer.ip());
             held.ai.open.store(MAX_CONNECTIONS - gauge.available_permits(), Ordering::Relaxed);
         });
     }
