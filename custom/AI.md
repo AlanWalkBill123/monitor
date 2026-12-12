@@ -453,7 +453,85 @@ Python SDK, and through nginx and Caddy in CI.
 
 ## 公网暴露评审 (gate G-P)
 
-REVIEW-RESULTS-PLACEHOLDER
+Reviewed for custom.13 (`reviews/custom13/REPORT.md`, owner's folder). The
+question: can the AI listener face untrusted networks without endangering
+monitoring, and on what conditions?
+
+**Verdict: passed for exposure through an HTTPS reverse proxy (scenario 3)
+with the default global limit; not passed for direct, plain-HTTP exposure to
+the Internet.** The hub stays single-process with `panic = "abort"`; the
+evidence did not call for a separate process.
+
+### Acceptance criteria and results
+
+| # | Criterion | Result |
+|---|---|---|
+| P1 | No panic and no `500` from malformed input | **Pass.** 100,000 seeded router-level inputs (MCP JSON-RPC mutations, 5,000-deep nesting, batches, bad versions and `_meta`, random bodies, queries, ids, `Authorization` values) and 25,000 malformed-HTTP connections over real sockets; clippy forbids `unwrap`, `expect`, `panic!`, indexing and string slicing in `src/ai/`; rmcp's request path reviewed (static responses only, one guarded `unreachable!`). One defect found and fixed: a truncated MCP body was a `500`. |
+| P2 | Resources bounded under unauthenticated load | **Pass** (custom.12: fail). ≤ 256 connections, ≤ 32 per address; peak RSS 31–40 MiB under every attack (custom.12: 65 MiB and one descriptor per attacker connection, without limit). |
+| P3 | Monitoring continues in every scenario; agent ping and main-listener p99 ≤ 100 ms | **Pass.** 0 errors on the main listener and the hub alive in every run. Worst single-run p99: agent WebSocket ping 63 ms (slowloris), main listener 61 ms (malformed flood); medians over the repeated rounds 2.5–3.0 ms and 16–24 ms. |
+| P4 | Inspection under unauthenticated floods (≥ 2,000 req/s) ≤ 1.5× its baseline | **Pass.** 1.39× at 2,700 unknown-token req/s, 1.33× at 3,400 malformed req/s (median of 3 rounds). |
+| P5 | A legitimate assistant keeps being served during unauthenticated floods and a single-address slowloris | **Pass.** No connection error or `503` for it. **Fails against a distributed slowloris** (50 addresses × 30 trickling connections): the AI listener, not monitoring, is denied. Absorbing that is the proxy's job (nginx and Caddy read requests before forwarding them). |
+| P6 | HTTPS proxies, Host/Origin, forwarded-header spoofing | **Pass.** nginx and Caddy in CI, every probe as expected. |
+| P7 | Credential confidentiality and authorization isolation | **Pass**, given HTTPS: tokens only in `Authorization`, never in URLs or logs; the node, scope and secret-scan suites pass. Over plain HTTP the token crosses the network in the clear, so the Internet needs TLS. |
+
+### Measured (500 nodes, a 2-vCPU KVM guest, musl release builds)
+
+Attackers ran as separate processes at the lowest priority, as remote clients
+would not compete for the hub's CPU; inspections ran back to back throughout,
+so the baseline is already a loaded hub. Medians of three rounds,
+custom.12 / custom.13:
+
+| Scenario | Attack req/s | Inspection (vs baseline) | Main p99 | Agent ping p99 | Legitimate assistant answered | RSS max | Open fds max |
+|---|---|---|---|---|---|---|---|
+| baseline | — | 1.80 / 1.75 s | 17 / 16 ms | 2.6 / 2.8 ms | 174 / 174 | 21 / 21 MiB | 24 / 28 |
+| unknown tokens, 2,000 addresses | 1,847 / 2,728 | 1.22× / 1.39× | 23 / 17 ms | 3.0 / 2.5 ms | 137 / 139 | 31 / 35 MiB | 34 / 38 |
+| malformed HTTP | 2,367 / 3,398 | 1.20× / 1.33× | 22 / 20 ms | 2.6 / 2.6 ms | 139 / 137 | 32 / 40 MiB | 33 / 38 |
+| valid credentials ignoring 429, global limit at its maximum (10× default) | 1,233 / 1,159 | 1.66× / 2.07× | 24 / 23 ms | 3.6 / 2.7 ms | 9 / 59 | 29 / 30 MiB | 35 / 44 |
+| all of the above + slowloris | 1,412 / 1,747 | 1.76× / 1.58× | 27 / 24 ms | 3.4 / 3.0 ms | 52 / 136 | 65 / 31 MiB | 1,535 / 72 |
+
+- custom.13 refuses cheaply enough that the attackers reached about 45 %
+  more requests per second, using about 40 % less hub CPU per refusal.
+- The valid-credential row is load the hub actually serves (heavy 500-node
+  queries) at the largest allowance an administrator can set. Its cost is
+  set by the global limit: keep the default (300/min) for public exposure.
+  custom.13's extra answers there are the fixed rate order (a credential past
+  its own rate no longer spends the shared allowance).
+- Slowloris, single address (1,500 connections): custom.12 held 1,524
+  descriptors and 60 MiB; custom.13 61 descriptors and 27 MiB, and the
+  legitimate assistant was served throughout.
+- Idle cost of the change: +0.3 MiB RSS; binary +36 KiB (amd64).
+
+### Conditions for public exposure
+
+1. **HTTPS reverse proxy** in front (scenario 3); the AI port itself not
+   published to the Internet.
+2. The proxy keeps its defaults for reading requests before forwarding them,
+   and its own connection and timeout limits; add per-address rate or
+   connection limits there for anything larger than a personal deployment.
+3. Global limit at the default (300/min) or lower; one credential per
+   assistant, MCP only for cloud assistants, the nodes and scopes they need,
+   short expiry.
+4. 允许的主机名 lists the public name; 连接地址 is the `https://` URL.
+5. Watch 访问日志 and the security notices; 紧急停用 is immediate.
+
+### Remaining risks
+
+- **`panic = "abort"`** stays: a panic anywhere in the process stops
+  monitoring until the container restarts (`restart: unless-stopped`; agents
+  reconnect by themselves). Reduced, not removed: the AI code cannot use the
+  panicking constructs, the fuzzing found none, and the crate's
+  `unwrap_used` lint covers the shared modules the queries call. A switch to
+  `unwind` would not by itself isolate anything (a poisoned lock or a
+  half-written state survives it) and was not made.
+- **A separate process** would isolate memory and crashes, at the cost of a
+  second binary or mode, IPC for every query, and a second deployment unit.
+  Not done: every scenario left monitoring within the criteria above.
+- **Distributed connection floods** can deny the AI listener (never
+  monitoring); the proxy or the network absorbs those.
+- **Heavy valid queries** contend with inspection for the database; the
+  global limit bounds them.
+- **Not measured here:** real xAI traffic, loads longer than 40 s per
+  scenario, hosts with one vCPU.
 
 ## Dependencies
 

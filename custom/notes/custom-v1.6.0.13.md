@@ -51,15 +51,56 @@ Thirteenth enhanced Monitor Hub release, still based on upstream **monitor-probe
 
 ## Measured
 
-MEASURED-PLACEHOLDER
+Musl release builds, 500 nodes, a 2-vCPU KVM guest; inspections ran back to back throughout; attackers in separate low-priority processes; medians of three rounds. Full table: `custom/AI.md`, "公网暴露评审".
+
+- **Unauthenticated floods** do not affect monitoring's correctness or responsiveness:
+  - no error on the main listener, and the hub stayed up;
+  - inspection 1.39× its baseline at 2,700 unknown-token requests a second, and 1.33× at 3,400 malformed requests a second;
+  - custom.13 absorbs about 45 % more requests a second than custom.12, at about 40 % less CPU per refusal.
+- **Combined attack** (floods and slowloris), custom.12 → custom.13:
+  - inspection 1.76× → 1.58×;
+  - peak RSS 65 → 31 MiB;
+  - open descriptors 1,535 → 72;
+  - a legitimate assistant answered 52 → 136 times.
+- **Valid credentials ignoring 429, at 10× the default global limit:** inspection 2.07×. This is load the hub actually serves; keep the default global limit for public exposure.
+- **Idle cost:** +0.3 MiB RSS. Binary +36 KiB (amd64, 11,473,552 B).
 
 ## Known limitations and remaining risks
 
-RISKS-PLACEHOLDER
+- **Public exposure is reviewed for an HTTPS reverse proxy only** (`custom/AI.md`, "公网暴露评审", with its conditions). Direct plain-HTTP exposure to the Internet did not pass: the token would cross the network in the clear, and a connection flood from many addresses can deny the AI listener. Monitoring is unaffected either way.
+- **Same process.** `panic = "abort"` stays. A panic anywhere stops monitoring until the container restarts. The risk is reduced by the lints and fuzzing, not removed. A separate process was evaluated and not needed by the evidence.
+- **Heavy valid queries contend with inspection** for the database; the global limit bounds them.
+- **The access log shows the proxy's address** behind a reverse proxy; the proxy's log has the client.
+- **Snapshot rollbacks** still revive old credentials until 全部作废.
+- **Not tested here:**
+  - real xAI and Grok traffic (it needs a public deployment);
+  - the Codex and Grok command-line clients;
+  - loads longer than 40 s per scenario;
+  - one-vCPU hosts.
 
 ## Tested
 
-TESTED-PLACEHOLDER
+- **custom-ci** on the final commit: Rust and panel checks, including the AI suite (58 tests). The suite covers:
+  - listener separation, authentication, scopes and nodes, the secrets scan, restores and limits, as in custom.12;
+  - in addition:
+    - the custom.12 credential boundary and confirmation;
+    - the rate order;
+    - the bare `mai_` token;
+    - real-socket tests of the connection caps, head timeouts (silent, half-sent, idle and trickled), header limits, an HTTP/2 preface, the optional peer check and forwarded-header spoofing;
+    - 1,500 seeded router inputs and 600 malformed-HTTP connections.
+- **The review run:** 100,000 router-level inputs and 25,000 malformed-HTTP connections, with no 500 and no panic.
+- **custom-ai-isolation**, on disposable runners and a KVM guest:
+  - no source restriction;
+  - `--ai-allow-peer` alone;
+  - the example firewall rule on an interface named `ov0`, on both Docker backends and in both modes;
+  - IPv4 and IPv6;
+  - restarts and real reboots;
+  - the interface removed and restored;
+  - nginx and Caddy with TLS, built from the shipped examples;
+  - custom.12's published image to custom.13 and back on one volume;
+  - every restore path.
+- **custom-build:** binaries and images for amd64 and arm64.
+- **custom-windows-e2e:** the bundled Windows agent against the hub.
 
 ## Agents in this release (unchanged from custom.9–12)
 
