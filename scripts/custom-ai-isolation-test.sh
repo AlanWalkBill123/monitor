@@ -134,6 +134,11 @@ hub() {
 		curl -fsS -o /dev/null "http://127.0.0.1:$MAIN/api/me" 2>/dev/null && break
 		sleep 1
 	done
+	# The first container on the volume prints the emergency password once;
+	# kept here, since the next stage replaces the container.
+	local pw
+	pw=$(docker logs $NAME 2>&1 | sed -n 's/.*Emergency password: //p' | tail -1)
+	if [ -n "$pw" ]; then echo "$pw" >"$W/password"; fi
 	log "hub: publish $publish, --ai-allow-peer ${allow}, $(docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' $NAME)"
 }
 
@@ -143,9 +148,6 @@ admin() {
 }
 
 token() {
-	local pw
-	pw=$(docker logs $NAME 2>&1 | sed -n 's/.*Emergency password: //p' | tail -1)
-	[ -n "$pw" ] && echo "$pw" >"$W/password"
 	curl -fsS -D - -o /dev/null -H 'content-type: application/json' -d "{\"password\":\"$(cat "$W/password")\"}" \
 		"http://127.0.0.1:$MAIN/api/auth/login" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: monitor_session=\([^;]*\).*/\1/p' >"$W/cookie"
 	if [ ! -s "$W/token" ] || [ "$(probe_status "$PEER_NS" "http://$HOST_WT:$AI/api/ai/v1/" "$(cat "$W/token")")" = 401 ]; then
