@@ -93,7 +93,10 @@ jobs:
       - name: No --ai-allow-peer on a wildcard — the AI listener does not start
         run: |
           $T hub monitor-hub:ai-test none
-          docker logs monitor-ai-test 2>&1 | grep -q "needs --ai-allow-peer" || { echo "::error::no refusal logged"; exit 1; }
+          # Captured first: grep -q closing the pipe early would fail the
+          # pipeline under pipefail.
+          logs=$(docker logs monitor-ai-test 2>&1)
+          grep -q "needs --ai-allow-peer" <<<"$logs" || { echo "::error::no refusal logged"; echo "$logs" | tail -20; exit 1; }
           $T check "no --ai-allow-peer" refused-start
       - name: Control — neither layer (every peer admitted explicitly)
         run: $T hub monitor-hub:ai-test any && $T token && $T check "control" open
