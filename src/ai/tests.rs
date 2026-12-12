@@ -7,12 +7,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use super::grant::{self, Credential, NodeSel};
+
+mod net;
 use crate::db::{Db, Node, NodePatch};
 use crate::{App, Shared};
 
@@ -35,7 +38,7 @@ struct Hub {
 }
 
 fn peer() -> SocketAddr {
-    SocketAddr::from(([100, 64, 0, 7], 50_000))
+    SocketAddr::from(([192, 0, 2, 7], 50_000))
 }
 
 fn file(dir: &crate::TempDir) -> String {
@@ -52,6 +55,7 @@ fn enable(app: &App, on: bool) {
     let mut c = super::config(app);
     c.enabled = on;
     app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(app);
     app.ai.enabled.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -158,6 +162,7 @@ fn hub() -> Hub {
     let mut c = super::config(&app);
     c.global_per_min = 3_000;
     app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(&app);
     Hub { dir, app, web, db1, never }
 }
 
@@ -179,7 +184,8 @@ fn issue_with(app: &App, nodes: NodeSel, scopes: &[&str], protocols: &[&str], ra
             protocols: protocols.iter().map(|s| (*s).to_owned()).collect(),
             nodes,
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
-            reach: vec!["private".into()],
+            reach: vec![grant::LEGACY_REACH.into()],
+            model: grant::MODEL_NEUTRAL,
             created_at: now,
             expires_at: now + 86_400,
             generation: generation.to_owned(),
@@ -230,7 +236,7 @@ fn req(method: &str, path: &str, token: Option<&str>) -> axum::http::request::Bu
     let mut b = Request::builder()
         .method(method)
         .uri(path)
-        .header("host", "100.64.0.1:28082")
+        .header("host", "192.0.2.1:28082")
         .extension(axum::extract::ConnectInfo(peer()));
     if let Some(t) = token {
         b = b.header("authorization", format!("Bearer {t}"));
@@ -400,6 +406,22 @@ async fn every_malformed_or_foreign_credential_is_refused_alike() {
         .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{k}");
     }
+    // A bare token, as xAI's `authorization` field may send it: accepted;
+    // a bare unknown value is an unknown token.
+    h.app.ai.throttle.clear(peer().ip());
+    let bare = send_to(
+        &super::router(h.app.clone()),
+        req("GET", path, None).header("authorization", s.as_str()).body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(bare.status, StatusCode::OK);
+    h.app.ai.throttle.clear(peer().ip());
+    let r = send_to(
+        &super::router(h.app.clone()),
+        req("GET", path, None).header("authorization", "mai_nope").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     // A scheme other than Bearer.
     h.app.ai.throttle.clear(peer().ip());
     let r = send_to(
@@ -432,6 +454,7 @@ async fn browser_origins_and_rebinding_host_names_are_refused() {
     let mut c = super::config(&h.app);
     c.allowed_hosts = vec!["monitor-ai.example.com".into()];
     h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(&h.app);
     let mut r = req("GET", path, Some(&s)).body(Body::empty()).unwrap();
     r.headers_mut().insert("host", "monitor-ai.example.com".parse().unwrap());
     assert_eq!(send_to(&super::router(h.app.clone()), r).await.status, StatusCode::OK);
@@ -515,26 +538,123 @@ async fn a_credential_is_bound_to_its_protocols() {
     assert_eq!(get(&h.app, "/api/ai/v1/", Some(&mcp_only)).await.status, StatusCode::FORBIDDEN);
 }
 
-/// The public route (custom.13a) is independent of OAuth: a static
-/// credential's reach decides, from the TCP peer, whether a request through
-/// the public proxy is served.
-#[tokio::test]
-async fn a_private_credential_is_refused_through_the_public_route() {
-    let h = hub();
-    let (id, s) = issue(&h.app, all_nodes(), &EVERYTHING);
-    let mut c = super::config(&h.app);
-    c.public_peers = vec!["100.64.0.7/32".into()];
-    h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
-    let r = get(&h.app, "/api/ai/v1/", Some(&s)).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
-    grant::change(&h.app, |all, _| {
-        all.iter_mut().find(|c| c.id == id).unwrap().reach = vec!["private".into(), "public".into()];
+// ---- credentials from before custom.13 (custom/AI.md, "从 custom.12 升级") ----
+
+/// A credential as custom.12 stored it: no `model`, `reach` as given.
+fn legacy(app: &App, reach: &[&str]) -> (String, String) {
+    let (id, s) = issue(app, all_nodes(), &EVERYTHING);
+    grant::change(app, |all, _| {
+        let c = all.iter_mut().find(|c| c.id == id).unwrap();
+        c.model = 0;
+        c.reach = reach.iter().map(|r| (*r).to_owned()).collect();
         Ok(())
     })
     .unwrap();
+    (id, s)
+}
+
+fn listen(app: &App, configured: &str, wildcard: bool, peers: &[&str]) {
+    let mut l = app.ai.listener.lock().unwrap();
+    l.configured = configured.into();
+    l.wildcard = wildcard;
+    l.allow_peers = peers.iter().map(|p| (*p).to_owned()).collect();
+}
+
+async fn confirm(app: &Shared, id: &str) {
+    let r = super::admin::confirm(crate::api::Admin, State(app.clone()), axum::extract::Path(id.to_owned()))
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// custom.12 served a credential only on a listener it would start (no
+/// wildcard without --ai-allow-peer) and only for its reach. Each path it
+/// refused stays refused for its credentials until an administrator
+/// confirms them; then the credential is served like a new one.
+#[tokio::test]
+async fn a_legacy_credential_keeps_its_old_boundary_until_confirmed() {
+    let h = hub();
+    let refused = |r: &Reply| r.status == StatusCode::FORBIDDEN && r.json()["error"]["code"] == "forbidden";
+    // 1. Within custom.12's boundary: served, unchanged.
+    let (id, s) = legacy(&h.app, &["private"]);
+    listen(&h.app, "0.0.0.0:28082", true, &["192.0.2.0/24"]);
     assert_eq!(get(&h.app, "/api/ai/v1/", Some(&s)).await.status, StatusCode::OK);
-    // custom.12 keeps the public route closed.
-    const { assert!(!grant::PUBLIC_ROUTE_AVAILABLE) };
+    listen(&h.app, "192.0.2.1:28082", false, &[]);
+    assert_eq!(get(&h.app, "/api/ai/v1/", Some(&s)).await.status, StatusCode::OK, "a named address");
+    // 2. A wildcard without --ai-allow-peer, which custom.12 never started:
+    // refused, logged, until confirmed.
+    listen(&h.app, "0.0.0.0:28082", true, &[]);
+    let r = get(&h.app, "/api/ai/v1/", Some(&s)).await;
+    assert!(refused(&r), "{}", r.body);
+    super::audit::flush(&h.app);
+    assert!(super::audit::recent(&h.app, 50, Some(&id), None).iter().any(|e| e.reason == "legacy_network"));
+    // A new credential is served there.
+    let (_, fresh) = issue(&h.app, all_nodes(), &EVERYTHING);
+    assert_eq!(get(&h.app, "/api/ai/v1/", Some(&fresh)).await.status, StatusCode::OK);
+    confirm(&h.app, &id).await;
+    assert_eq!(get(&h.app, "/api/ai/v1/", Some(&s)).await.status, StatusCode::OK);
+    let c = h.app.ai.creds.read().unwrap().creds[&id].clone();
+    assert_eq!(
+        (c.model, c.reach.clone()),
+        (grant::MODEL_NEUTRAL, vec!["private".to_owned()]),
+        "reach kept for a rollback"
+    );
+    assert!(c.confirmed_at > 0);
+    // 3. A request custom.12 counted as public (a hand-set public_peers)
+    // against a private-only credential, and a hand-set public-only
+    // credential from a private peer: both refused as before.
+    listen(&h.app, "0.0.0.0:28082", true, &["192.0.2.0/24"]);
+    let (pid, ps) = legacy(&h.app, &["private"]);
+    let mut c = super::config(&h.app);
+    c.public_peers = vec![format!("{}/32", peer().ip())];
+    h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(&h.app);
+    assert!(refused(&get(&h.app, "/api/ai/v1/", Some(&ps)).await));
+    let (qid, qs) = legacy(&h.app, &["public"]);
+    c.public_peers.clear();
+    h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(&h.app);
+    assert!(refused(&get(&h.app, "/api/ai/v1/", Some(&qs)).await));
+    assert_eq!(get(&h.app, "/api/ai/v1/", Some(&ps)).await.status, StatusCode::OK, "private again");
+    // Confirmed, neither reach is read any more.
+    confirm(&h.app, &qid).await;
+    assert_eq!(get(&h.app, "/api/ai/v1/", Some(&qs)).await.status, StatusCode::OK);
+    let _ = pid;
+}
+
+/// What the admin API issues: the network-neutral model, and the reach
+/// custom.12 needs to serve it after a rollback. The access-route option is
+/// gone from both forms.
+#[tokio::test]
+async fn new_credentials_are_neutral_and_still_roll_back() {
+    let h = hub();
+    let body = json!({ "name": "n", "assistant": "grok_bot", "protocols": ["mcp"], "nodes": { "mode": "all" },
+                       "scopes": ["monitor.status"], "days": 7 });
+    let r = super::admin::create(
+        crate::api::Admin,
+        State(h.app.clone()),
+        HeaderMap::new(),
+        Ok(axum::Json(serde_json::from_value(body.clone()).unwrap())),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let raw = h.app.db.prefixed(grant::CRED_PREFIX).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&raw.last().unwrap().1).unwrap();
+    assert_eq!(stored["reach"], json!(["private"]));
+    assert_eq!(stored["model"], json!(grant::MODEL_NEUTRAL));
+    let mut with_reach = body;
+    with_reach["reach"] = json!(["public"]);
+    assert!(serde_json::from_value::<super::admin::CredIn>(with_reach).is_err(), "no access route any more");
+    // public_peers can no longer be set.
+    let mut cfg = serde_json::to_value(super::config(&h.app)).unwrap();
+    cfg["public_peers"] = json!(["198.51.100.0/24"]);
+    let r = super::admin::put_config(
+        crate::api::Admin,
+        State(h.app.clone()),
+        Ok(axum::Json(serde_json::from_value(cfg).unwrap())),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(super::config(&h.app).public_peers.is_empty());
 }
 
 // ---- restore invalidation (custom/AI.md, 备份与恢复) ----
@@ -1038,9 +1158,9 @@ async fn a_lockout_holds_back_guesses_but_never_valid_credentials() {
     // Another address is unaffected.
     let other = Request::builder()
         .uri("/api/ai/v1/")
-        .header("host", "100.64.0.1:28082")
+        .header("host", "192.0.2.1:28082")
         .header("authorization", format!("Bearer {}", grant::new_secret()))
-        .extension(axum::extract::ConnectInfo(SocketAddr::from(([100, 64, 0, 8], 1))))
+        .extension(axum::extract::ConnectInfo(SocketAddr::from(([192, 0, 2, 8], 1))))
         .body(Body::empty())
         .unwrap();
     assert_eq!(send_to(&super::router(h.app.clone()), other).await.status, StatusCode::UNAUTHORIZED);
@@ -1053,7 +1173,7 @@ fn peers_are_matched_on_the_address_family_they_belong_to() {
     assert!(c.contains("::ffff:100.100.1.2".parse().unwrap()), "v4-mapped");
     assert!(!c.contains("100.128.0.1".parse().unwrap()));
     assert!(!c.contains("fd00::1".parse().unwrap()));
-    assert!(!c.contains("172.17.0.1".parse().unwrap()), "the Docker bridge gateway is not a NetBird peer");
+    assert!(!c.contains("172.17.0.1".parse().unwrap()), "outside the range");
     assert_eq!(super::Cidr::parse("10.0.0.0/33"), None);
     assert_eq!(super::Cidr::parse("x"), None);
     let one = super::Cidr::parse("fd7a::5").unwrap();
@@ -1164,7 +1284,8 @@ async fn mcp_2026_07_28_is_served_statelessly() {
 
 /// Gate G-P evidence: seeded random inputs into every parser the AI listener
 /// has (the MCP JSON-RPC body, tool arguments, REST query strings, path ids,
-/// the Authorization header). None may produce a 500 or a panic.
+/// the Authorization header). None may produce a 500 or a panic. 1,500 cases
+/// in CI; the review runs more with `AI_FUZZ_ITERS` (custom/AI.md, "公网暴露评审").
 #[tokio::test]
 async fn random_inputs_never_panic_or_fail_internally() {
     use rand::{Rng, SeedableRng};
@@ -1205,8 +1326,98 @@ async fn random_inputs_never_panic_or_fail_internally() {
         "zzz",
     ];
     let mut served = 0;
-    for i in 0..1_500 {
-        let r = match i % 4 {
+    let iters: u64 = std::env::var("AI_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(1_500);
+    let methods = [
+        "initialize",
+        "server/discover",
+        "tools/list",
+        "tools/call",
+        "ping",
+        "notifications/initialized",
+        "resources/list",
+        "prompts/get",
+        "completion/complete",
+        "logging/setLevel",
+        "",
+        "\u{0}",
+    ];
+    let versions = ["2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05", "", "9999-99-99", "x"];
+    for i in 0..iters {
+        let r = match i % 6 {
+            4 => {
+                // A structurally plausible JSON-RPC message with one part
+                // wrong: the method, the id, the version, the params' shape,
+                // a batch, deep nesting, a per-request `_meta`.
+                let mut m = json!({ "jsonrpc": "2.0", "id": i, "method": methods[rng.random_range(0..methods.len())],
+                                    "params": { "protocolVersion": versions[rng.random_range(0..versions.len())],
+                                                "capabilities": {}, "clientInfo": { "name": "f", "version": "1" } } });
+                match rng.random_range(0..9) {
+                    0 => m["jsonrpc"] = pick(&mut rng),
+                    1 => m["id"] = pick(&mut rng),
+                    2 => m["params"] = pick(&mut rng),
+                    3 => {
+                        m["params"]["_meta"] = json!({ "io.modelcontextprotocol/protocolVersion": versions[rng.random_range(0..versions.len())], "progressToken": pick(&mut rng) })
+                    }
+                    4 => m = json!([m.clone(), m]),
+                    5 => {
+                        let depth = rng.random_range(1..400);
+                        m["params"]["x"] =
+                            serde_json::from_str(&format!("{}{}", "[".repeat(depth), "]".repeat(depth)))
+                                .unwrap_or_default();
+                    }
+                    6 => {
+                        if let Some(o) = m.as_object_mut() {
+                            o.remove("id");
+                        }
+                    }
+                    7 => m["method"] = pick(&mut rng),
+                    _ => m["params"]["name"] = json!(tools[rng.random_range(0..tools.len())]),
+                }
+                let mut body = m.to_string();
+                if rng.random_bool(0.2) {
+                    // Deep nesting past serde_json's recursion limit.
+                    body = format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}{}}}",
+                        "[".repeat(5_000),
+                        "]".repeat(5_000)
+                    );
+                }
+                let mut b = req("POST", "/mcp", Some(&s))
+                    .header(
+                        "content-type",
+                        ["application/json", "text/plain", "application/json; charset=x"]
+                            [rng.random_range(0..3)],
+                    )
+                    .header(
+                        "accept",
+                        ["application/json, text/event-stream", "application/json", "*/*", ""]
+                            [rng.random_range(0..4)],
+                    );
+                if rng.random_bool(0.7) {
+                    b = b.header("mcp-protocol-version", versions[rng.random_range(0..versions.len())]);
+                }
+                if rng.random_bool(0.2) {
+                    b = b.header("mcp-session-id", "x".repeat(rng.random_range(0..200)));
+                }
+                b.body(Body::from(body)).unwrap()
+            }
+            5 => {
+                // Other methods and paths on /mcp and REST.
+                let method =
+                    ["GET", "DELETE", "PUT", "PATCH", "OPTIONS", "HEAD", "POST"][rng.random_range(0..7)];
+                let path = [
+                    "/mcp",
+                    "/mcp/",
+                    "/api/ai/v1/overview",
+                    "/openapi.json",
+                    "/api/ai/v1/../v1/nodes",
+                    "/%2e%2e/api",
+                ][rng.random_range(0..6)];
+                req(method, path, Some(&s))
+                    .header("accept", "text/event-stream")
+                    .body(Body::from(vec![b'{'; rng.random_range(0..64)]))
+                    .unwrap()
+            }
             0 => {
                 // A tools/call with random arguments.
                 let mut args = serde_json::Map::new();
@@ -1347,6 +1558,7 @@ async fn network_pages_by_node_and_history_rate_is_429() {
     let mut c = super::config(&h.app);
     c.history_per_min = 1;
     h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(&h.app);
     let mut seen = None;
     for _ in 0..10 {
         let r = get(&h.app, "/api/ai/v1/resources?range=24h", Some(&s)).await;
@@ -1360,18 +1572,30 @@ async fn network_pages_by_node_and_history_rate_is_429() {
     assert!(r.headers.get("retry-after").is_some());
 }
 
-/// A wildcard AI listener without --ai-allow-peer does not start: the hub's
-/// own peer check is mandatory, so a missing host firewall cannot leave the
-/// API answering the Internet. The hub keeps running.
+/// custom.13: a wildcard AI listener starts without --ai-allow-peer, with
+/// the effective state recorded; network exposure is the operator's choice,
+/// and authentication still guards every data route.
 #[tokio::test]
-async fn a_wildcard_listener_without_allowed_peers_does_not_start() {
+async fn a_wildcard_listener_starts_without_a_source_restriction() {
     let h = hub();
     let free = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
     let addr = SocketAddr::from(([0, 0, 0, 0], free));
-    tokio::time::timeout(std::time::Duration::from_secs(2), super::run_listener(h.app.clone(), addr, vec![]))
-        .await
-        .expect("returns at once, without binding");
+    let task = tokio::spawn(super::run_listener(h.app.clone(), addr, vec![]));
+    let mut bound = false;
+    for _ in 0..50 {
+        if h.app.ai.listener.lock().unwrap().bound {
+            bound = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let l = h.app.ai.listener.lock().unwrap().clone();
-    assert!(!l.bound && l.error.contains("--ai-allow-peer"), "{l:?}");
-    assert!(std::net::TcpListener::bind(addr).is_ok(), "nothing was bound");
+    assert!(bound && l.wildcard && l.error.is_empty(), "{l:?}");
+    assert_eq!(l.source_restriction(), "none");
+    assert!(l.wider_than_custom12());
+    let reply =
+        net::raw(free, b"GET /api/ai/v1/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .await;
+    assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+    task.abort();
 }

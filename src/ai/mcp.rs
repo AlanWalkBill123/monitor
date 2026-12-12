@@ -103,7 +103,9 @@ const TOOLS: [Spec; 9] = [
         description: "One node's hardware, system, agent and current figures. Addresses, notes and billing appear only with their scopes.",
         schema: || {
             let mut o = object(json!({ "node_id": node_id() }));
-            o["required"] = json!(["node_id"]);
+            if let Some(m) = o.as_object_mut() {
+                m.insert("required".into(), json!(["node_id"]));
+            }
             o
         },
     },

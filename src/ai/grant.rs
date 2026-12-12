@@ -92,7 +92,7 @@ pub const SCOPES: [(Scope, &str); 10] = [
 
 impl Scope {
     pub fn name(self) -> &'static str {
-        SCOPES[self as usize].1
+        SCOPES.get(self as usize).map_or("", |s| s.1)
     }
 }
 
@@ -144,9 +144,13 @@ pub const DEFAULT_SCOPES: [&str; 7] = [
 ];
 
 pub const PROTOCOLS: [&str; 2] = ["api", "mcp"];
-/// `private`: a request from any admitted peer that is not a public route's
-/// proxy. `public`: a request through a public route's proxy (custom.13a).
-pub const REACHES: [&str; 2] = ["private", "public"];
+/// What custom.12 wrote as every new credential's `reach`, and what
+/// custom.13 still writes: never read for a credential issued since, kept so
+/// a rollback to custom.12 serves it (custom.12 refuses a missing reach).
+pub const LEGACY_REACH: &str = "private";
+/// [`Credential::model`] of credentials issued or confirmed since custom.13:
+/// defined by protocols, nodes, scopes, expiry, rate and revocation only.
+pub const MODEL_NEUTRAL: u32 = 2;
 pub const ASSISTANTS: [&str; 10] = [
     "claude_code",
     "codex",
@@ -159,12 +163,6 @@ pub const ASSISTANTS: [&str; 10] = [
     "script",
     "other",
 ];
-
-/// Whether this build may grant the public reach. Public exposure is the
-/// next phase (13a): the reach is modelled, enforced and tested here, so
-/// enabling it is this switch, the proxy addresses and a runbook, with no
-/// dependency on OAuth. Until then the admin API refuses it.
-pub const PUBLIC_ROUTE_AVAILABLE: bool = false;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
@@ -195,7 +193,16 @@ pub struct Credential {
     pub protocols: Vec<String>,
     pub nodes: NodeSel,
     pub scopes: Vec<String>,
+    /// Legacy (custom.12): `private` / `public`, see [`LEGACY_REACH`]. Read
+    /// only while [`Credential::model`] is 0.
     pub reach: Vec<String>,
+    /// 0: issued before custom.13, under its network rule, and served only
+    /// within it until an administrator confirms the credential
+    /// (`super::legacy_admits`). [`MODEL_NEUTRAL`]: issued or confirmed since.
+    /// custom.12 ignores the field, so a rollback keeps working.
+    pub model: u32,
+    /// When it was confirmed for the network-neutral model; 0 if issued so.
+    pub confirmed_at: i64,
     pub created_at: i64,
     pub expires_at: i64,
     /// 0 while not revoked.
@@ -244,7 +251,9 @@ pub struct Grant {
     pub scopes: Scopes,
     pub expires_at: i64,
     pub protocols: Vec<String>,
-    pub reach: Vec<String>,
+    /// `Some(reach)` for a credential from before custom.13 not yet
+    /// confirmed: custom.12's network rule still applies to it.
+    pub legacy_reach: Option<Vec<String>>,
     pub rate: u32,
 }
 
@@ -262,7 +271,7 @@ impl Grant {
             scopes,
             expires_at: i64::MAX,
             protocols: vec!["api".into(), "mcp".into()],
-            reach: vec!["private".into()],
+            legacy_reach: None,
             rate: 60,
         }
     }
@@ -351,7 +360,9 @@ fn from_hex(h: &str) -> Option<[u8; 32]> {
 fn well_formed(token: &str) -> bool {
     token.len() == TOKEN_LEN
         && token.starts_with(TOKEN_PREFIX)
-        && token[4..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && token
+            .strip_prefix(TOKEN_PREFIX)
+            .is_some_and(|t| t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
 }
 
 pub fn new_secret() -> String {
@@ -412,7 +423,7 @@ impl Cache {
             scopes,
             expires_at: c.expires_at,
             protocols: c.protocols.clone(),
-            reach: c.reach.clone(),
+            legacy_reach: (c.model < MODEL_NEUTRAL).then(|| c.reach.clone()),
             rate: c.rate,
         })
     }
@@ -430,7 +441,7 @@ impl Cache {
             scopes: Scopes::parse(&c.scopes)?,
             expires_at: c.expires_at,
             protocols: c.protocols.clone(),
-            reach: c.reach.clone(),
+            legacy_reach: (c.model < MODEL_NEUTRAL).then(|| c.reach.clone()),
             rate: c.rate,
         })
     }
@@ -494,8 +505,9 @@ pub fn read_all(app: &App) -> Result<Vec<Credential>> {
         .collect())
 }
 
-/// Rebuilds the cache from the database.
+/// Rebuilds the caches (credentials and `ai_config`) from the database.
 pub fn reload(app: &App) -> Result<()> {
+    super::reload_config(app);
     let creds = read_all(app)?;
     let generation = db_state(app)?.map(|s| s.generation).unwrap_or_default();
     let fresh = Cache::build(creds, generation);

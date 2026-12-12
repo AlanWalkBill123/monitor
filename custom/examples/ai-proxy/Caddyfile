@@ -1,0 +1,18 @@
+# Enhanced fork: OPTIONAL example (custom/AI.md, "部署方式", scenario 3).
+# HTTPS in front of the hub's AI listener; Caddy obtains the certificate.
+# Replace monitor.example.com; "monitor" is the hub's service name on a shared
+# Docker network. Caddy passes Host through, so 外部接入 → 允许的主机名 must
+# list the name. The hub sees Caddy as the peer and never reads forwarded
+# headers.
+monitor.example.com {
+	@ai path /mcp /openapi.json /api/ai/v1/*
+	handle @ai {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy monitor:28082
+	}
+	handle {
+		respond 404
+	}
+}

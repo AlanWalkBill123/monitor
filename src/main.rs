@@ -533,8 +533,9 @@ fn parse_args() -> Result<Args> {
                      Enhanced fork, external AI access (off unless given; custom/AI.md):\n\
                      --ai-listen ADDRESS:PORT  a second listener serving only the read-only AI\n\
                      API and MCP; a failed bind is retried and never stops the hub.\n\
-                     --ai-allow-peer CIDR      TCP peers admitted to it (repeatable), e.g. the\n\
-                     NetBird range 100.64.0.0/10; others are closed without an answer.\n\
+                     --ai-allow-peer CIDR      optional: only these TCP peers are served\n\
+                     (repeatable); others are closed without an answer. Without it\n\
+                     every peer that reaches the port may try to authenticate.\n\
                      --ai-invalidate-all       voids every AI credential at startup.",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -706,7 +707,7 @@ async fn run() -> Result<()> {
     ai::startup(&app, args.ai_invalidate_all);
     tokio::spawn(ai::flush_loop(app.clone()));
     if let Some(addr) = args.ai_listen {
-        tokio::spawn(ai::run_listener(app.clone(), addr, args.ai_allow_peer.clone()));
+        ai::serve::spawn(app.clone(), addr, args.ai_allow_peer.clone());
     }
     tokio::spawn(housekeeping(app.clone()));
     // Enhanced fork: exchange rates, fetched only once switched on.
@@ -844,6 +845,7 @@ fn router(app: Shared) -> Router {
         .route("/api/ai-admin/credentials/{id}", put(ai::admin::edit).delete(ai::admin::remove))
         .route("/api/ai-admin/credentials/{id}/rotate", post(ai::admin::rotate))
         .route("/api/ai-admin/credentials/{id}/revoke", post(ai::admin::revoke))
+        .route("/api/ai-admin/credentials/{id}/confirm", post(ai::admin::confirm))
         .route("/api/ai-admin/invalidate-all", post(ai::admin::invalidate_all))
         .route("/api/ai-admin/audit", get(ai::admin::audit_log))
         .route("/api/ai-admin/openapi", get(ai::admin::openapi))
@@ -898,16 +900,6 @@ fn router(app: Shared) -> Router {
 /// the timer every wait for a request head ends after hyper's default 30 s. A
 /// WebSocket has left hyper once upgraded and is bounded by its own heartbeat.
 async fn serve(listener: tokio::net::TcpListener, router: Router) {
-    serve_admitted(listener, router, None).await
-}
-
-/// Enhanced fork (Phase 12): decides, from the TCP peer address alone,
-/// whether an accepted connection is served; a refused one is closed before
-/// a byte is read. The AI listener's `--ai-allow-peer`.
-pub type Admit = Arc<dyn Fn(&SocketAddr) -> bool + Send + Sync>;
-
-/// [`serve`] with an optional [`Admit`].
-async fn serve_admitted(listener: tokio::net::TcpListener, router: Router, admit: Option<Admit>) {
     use axum::extract::ConnectInfo;
     use hyper::body::Incoming;
     use hyper_util::rt::{TokioIo, TokioTimer};
@@ -933,10 +925,6 @@ async fn serve_admitted(listener: tokio::net::TcpListener, router: Router, admit
             },
             () = &mut stop => break,
         };
-        if admit.as_ref().is_some_and(|ok| !ok(&peer)) {
-            drop(stream);
-            continue;
-        }
         // hyper has no write timeout, so a client that stops reading would park
         // its response on a closed window and hold the descriptor indefinitely.
         // The kernel aborts a window that stays closed, or data that nobody

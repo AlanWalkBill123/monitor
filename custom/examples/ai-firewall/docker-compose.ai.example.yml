@@ -1,0 +1,24 @@
+# Enhanced fork: the additions to an existing monitor service for the AI
+# listener (custom/AI.md, "部署方式"). Merge by hand; keep your own image,
+# volume, environment, existing ports and existing command entries. Who can
+# reach the port is your deployment's decision: a provider firewall, a VPN,
+# a reverse proxy or a host firewall. The hub needs none of them and
+# assumes none.
+services:
+  monitor:
+    command:
+      - --ai-listen
+      - 0.0.0.0:28082
+      # Optional defence in depth: serve only these TCP peers (repeatable).
+      # Behind a reverse proxy or Docker's userland proxy the peer is the
+      # proxy, not the client. Leave out to accept any peer that reaches the
+      # port; authentication is required either way.
+      # - --ai-allow-peer
+      # - 192.0.2.10/32
+    ports:
+      # Publish only what your scenario needs. Without a reverse proxy:
+      # an explicit address, e.g. "0.0.0.0:28082:28082" (IPv4 only; an
+      # unqualified "28082:28082" also publishes on IPv6). Behind a reverse
+      # proxy on the same Docker network: nothing; the proxy connects to
+      # monitor:28082.
+      - "0.0.0.0:28082:28082"

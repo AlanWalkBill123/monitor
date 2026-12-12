@@ -1,26 +1,28 @@
 #!/bin/bash
-# Enhanced fork (Phase 12): Docker port isolation of the AI listener, on a
-# disposable Linux host with Docker (a CI runner or a throwaway VM). Never on a
+# Enhanced fork (Phase 12, custom.13): the AI listener behind Docker, on a
+# disposable Linux host (a CI runner or a throwaway VM). Never on a
 # production host: it rewrites /etc/docker/daemon.json, restarts Docker and
-# changes the firewall. custom/AI.md, "Docker 与防火墙".
+# changes the firewall. custom/AI.md, "部署方式".
 #
-# NetBird is simulated: a veth named wt0 leads to a network namespace holding
-# the "NetBird peer" 100.100.0.2; another veth, pub0, leads to an "outside"
+# Two networks are simulated with veths: an overlay (VPN) interface, named
+# by AI_IFACE (default ov0, deliberately no real product's name), leading to
+# a namespace holding the peer 10.77.0.2; and pub0, leading to an "outside"
 # namespace with 198.18.0.2 and 2001:db8:18::2 standing for the Internet.
-# Packets from either arrive on the host exactly as they would from a real
-# interface, so Docker's DNAT, the forward hook and the hub's TCP-peer check
-# see what they would see in production. No NetBird software is involved.
+# Packets from either arrive on the host as they would from a real
+# interface, so Docker's DNAT, the example firewall rule and the hub's
+# TCP-peer check see what they would see in production. The hub itself knows
+# nothing of the overlay: it is only one of the deployments tested.
 #
 # Every probe is a fresh TCP connection. "no answer" means no HTTP status
 # line came back: dropped (timeout), refused, or closed by the hub before
 # answering; each is told apart in the output.
 #
 #   custom-ai-isolation-test.sh setup BACKEND        iptables | nftables
-#   custom-ai-isolation-test.sh net up|down|wt0-down|wt0-up
-#   custom-ai-isolation-test.sh hub IMAGE [CIDR|none|any] [PUBLISH]
-#   custom-ai-isolation-test.sh fw apply|verify|remove MODE  nft | docker-user
+#   custom-ai-isolation-test.sh net up|down|iface-down|iface-up
+#   custom-ai-isolation-test.sh hub IMAGE [CIDR|none] [PUBLISH]
+#   custom-ai-isolation-test.sh fw apply|verify|remove MODE  nft | docker-user (the optional example rule)
 #   custom-ai-isolation-test.sh token                 admin login, a credential, enable
-#   custom-ai-isolation-test.sh check LABEL STATE     STATE: isolated | wt0-down | hub-layer | open | refused-start
+#   custom-ai-isolation-test.sh check LABEL STATE     STATE: isolated | iface-down | hub-layer | unrestricted
 #   custom-ai-isolation-test.sh peer-audit            the peer address the hub logged
 set -euo pipefail
 
@@ -28,9 +30,10 @@ W=${AI_TEST_DIR:-/var/tmp/monitor-ai-isolation}
 NAME=monitor-ai-test
 AI=28082
 MAIN=28081
-PEER_NS=nbpeer
+IFACE=${AI_IFACE:-ov0}
+PEER_NS=ovpeer
 OUT_NS=outside
-HOST_WT=100.100.0.1 PEER=100.100.0.2
+HOST_OV=10.77.0.1 PEER=10.77.0.2
 HOST_PUB4=198.18.0.1 OUT4=198.18.0.2
 HOST_PUB6=2001:db8:18::1 OUT6=2001:db8:18::2
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -72,26 +75,26 @@ setup() {
 	log "iptables: $(iptables -V), nft: $(sudo nft --version 2>/dev/null || echo none), kernel $(uname -r)"
 }
 
-wt0_up() {
+iface_up() {
 	sudo ip netns add $PEER_NS 2>/dev/null || true
-	sudo ip link add wt0 type veth peer name nb0 netns $PEER_NS
-	sudo ip addr add $HOST_WT/16 dev wt0
-	sudo ip link set wt0 up
-	sudo ip netns exec $PEER_NS ip addr add $PEER/16 dev nb0
-	sudo ip netns exec $PEER_NS ip link set nb0 up
+	sudo ip link add "$IFACE" type veth peer name ovp0 netns $PEER_NS
+	sudo ip addr add $HOST_OV/16 dev "$IFACE"
+	sudo ip link set "$IFACE" up
+	sudo ip netns exec $PEER_NS ip addr add $PEER/16 dev ovp0
+	sudo ip netns exec $PEER_NS ip link set ovp0 up
 	sudo ip netns exec $PEER_NS ip link set lo up
-	sudo ip netns exec $PEER_NS ip route add default via $HOST_WT
+	sudo ip netns exec $PEER_NS ip route add default via $HOST_OV
 }
 
-wt0_down() {
-	sudo ip link del wt0 2>/dev/null || true
+iface_down() {
+	sudo ip link del "$IFACE" 2>/dev/null || true
 	sudo ip netns del $PEER_NS 2>/dev/null || true
 }
 
 net() {
 	case $1 in
 	up)
-		wt0_up
+		iface_up
 		sudo ip netns add $OUT_NS
 		sudo ip link add pub0 type veth peer name out0 netns $OUT_NS
 		sudo ip addr add $HOST_PUB4/24 dev pub0
@@ -106,25 +109,24 @@ net() {
 		sudo sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 		;;
 	down)
-		wt0_down
+		iface_down
 		sudo ip link del pub0 2>/dev/null || true
 		sudo ip netns del $OUT_NS 2>/dev/null || true
 		;;
-	wt0-down) wt0_down ;;
-	wt0-up) wt0_up ;;
+	iface-down) iface_down ;;
+	iface-up) iface_up ;;
 	esac
 }
 
 hub() {
-	local image=$1 allow=${2:-100.64.0.0/10} publish=${3:-0.0.0.0:$AI:$AI}
+	local image=$1 allow=${2:-10.77.0.0/16} publish=${3:-0.0.0.0:$AI:$AI}
 	docker rm -f $NAME >/dev/null 2>&1 || true
 	docker volume create monitor-ai-test-data >/dev/null
-	# none: no --ai-allow-peer at all (the listener must then refuse to
-	# start); any: every peer admitted, for the control only.
+	# none: no --ai-allow-peer at all, which custom.13 serves (authentication
+	# still required).
 	local extra=()
 	case $allow in
 	none) ;;
-	any) extra=(--ai-allow-peer 0.0.0.0/0 --ai-allow-peer ::/0) ;;
 	*) extra=(--ai-allow-peer "$allow") ;;
 	esac
 	docker run -d --name $NAME --restart unless-stopped \
@@ -150,7 +152,7 @@ admin() {
 token() {
 	curl -fsS -D - -o /dev/null -H 'content-type: application/json' -d "{\"password\":\"$(cat "$W/password")\"}" \
 		"http://127.0.0.1:$MAIN/api/auth/login" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: monitor_session=\([^;]*\).*/\1/p' >"$W/cookie"
-	if [ ! -s "$W/token" ] || [ "$(probe_status "$PEER_NS" "http://$HOST_WT:$AI/api/ai/v1/" "$(cat "$W/token")")" = 401 ]; then
+	if [ ! -s "$W/token" ] || [ "$(probe_status "$PEER_NS" "http://$HOST_OV:$AI/api/ai/v1/" "$(cat "$W/token")")" = 401 ]; then
 		admin POST /api/ai-admin/credentials '{"name":"isolation","assistant":"script","protocols":["api","mcp"],"nodes":{"mode":"all"},"scopes":["monitor.status"],"days":1,"rate":600}' |
 			jq -r .secret >"$W/token"
 	fi
@@ -196,42 +198,42 @@ probe() {
 
 check() {
 	local label=$1 state=$2 tok
-	# The refused-start stage runs before any credential exists.
 	tok=$(cat "$W/token" 2>/dev/null || true)
 	local none="timeout refused closed"
 	case $state in
 	isolated)
-		probe "$label" "peer via wt0, token" $PEER_NS "http://$HOST_WT:$AI/api/ai/v1/" 200 "$tok"
-		probe "$label" "peer via wt0, no token" $PEER_NS "http://$HOST_WT:$AI/api/ai/v1/" 401
+		probe "$label" "overlay peer via $IFACE, token" $PEER_NS "http://$HOST_OV:$AI/api/ai/v1/" 200 "$tok"
+		probe "$label" "overlay peer via $IFACE, no token" $PEER_NS "http://$HOST_OV:$AI/api/ai/v1/" 401
 		probe "$label" "outside IPv4 :$AI" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" "$none" "$tok"
 		probe "$label" "outside IPv4 :$AI, X-Forwarded-For: peer" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" "$none" "$tok" "X-Forwarded-For: $PEER"
 		probe "$label" "outside IPv6 :$AI" $OUT_NS "http://[$HOST_PUB6]:$AI/api/ai/v1/" "$none" "$tok"
 		probe "$label" "outside IPv4 main :$MAIN (control)" $OUT_NS "http://$HOST_PUB4:$MAIN/api/me" 200
 		probe "$label" "host loopback :$AI (docker-proxy, bridge gateway)" host "http://127.0.0.1:$AI/api/ai/v1/" "$none" "$tok"
 		;;
-	wt0-down)
-		probe "$label" "outside IPv4 :$AI (NetBird down)" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" "$none" "$tok"
-		probe "$label" "outside IPv6 :$AI (NetBird down)" $OUT_NS "http://[$HOST_PUB6]:$AI/api/ai/v1/" "$none" "$tok"
-		probe "$label" "outside IPv4 main :$MAIN (monitoring up)" $OUT_NS "http://$HOST_PUB4:$MAIN/api/me" 200
-		;;
-	refused-start)
-		# No --ai-allow-peer on a wildcard: the hub does not open the AI
-		# listener at all; monitoring answers.
-		probe "$label" "peer via wt0 (no listener)" $PEER_NS "http://$HOST_WT:$AI/api/ai/v1/" "$none" "$tok"
-		probe "$label" "outside IPv4 :$AI (no listener)" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" "$none" "$tok"
+	iface-down)
+		probe "$label" "outside IPv4 :$AI ($IFACE down)" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" "$none" "$tok"
+		probe "$label" "outside IPv6 :$AI ($IFACE down)" $OUT_NS "http://[$HOST_PUB6]:$AI/api/ai/v1/" "$none" "$tok"
 		probe "$label" "outside IPv4 main :$MAIN (monitoring up)" $OUT_NS "http://$HOST_PUB4:$MAIN/api/me" 200
 		;;
 	hub-layer)
 		# No firewall rule: the hub's --ai-allow-peer alone. A connection is
 		# accepted by the kernel and closed by the hub without an answer.
-		probe "$label" "peer via wt0, token" $PEER_NS "http://$HOST_WT:$AI/api/ai/v1/" 200 "$tok"
+		probe "$label" "overlay peer, token" $PEER_NS "http://$HOST_OV:$AI/api/ai/v1/" 200 "$tok"
 		probe "$label" "outside IPv4 :$AI, no rule" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" closed "$tok"
 		probe "$label" "outside IPv4 :$AI, no rule, X-Forwarded-For/X-Real-IP: peer" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" closed "$tok" "X-Real-IP: $PEER"
 		;;
-	open)
-		# Control: neither layer. Proves the outside path reaches the hub, so
-		# the no-answer results above are the layers' doing.
-		probe "$label" "outside IPv4 :$AI, no rule, no allow-peer (control)" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" 200 "$tok"
+	unrestricted)
+		# custom.13: a wildcard listener without --ai-allow-peer and no host
+		# rule, as behind a provider firewall. Every network reaches the hub;
+		# the hub's own checks decide. Also the control proving the outside
+		# path works, so the no-answer results elsewhere are the layers'.
+		probe "$label" "outside IPv4 :$AI, token" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" 200 "$tok"
+		probe "$label" "outside IPv4 :$AI, no token" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" 401
+		probe "$label" "outside IPv4 :$AI, wrong token" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" 401 "mai_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		probe "$label" "outside IPv4 :$AI, token, Host: attacker.example" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" 403 "$tok" "Host: attacker.example"
+		probe "$label" "outside IPv4 :$AI, token, Origin set" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" 403 "$tok" "Origin: https://attacker.example"
+		probe "$label" "overlay peer, token" $PEER_NS "http://$HOST_OV:$AI/api/ai/v1/" 200 "$tok"
+		probe "$label" "outside IPv4 main :$MAIN (control)" $OUT_NS "http://$HOST_PUB4:$MAIN/api/me" 200
 		;;
 	esac
 	return $FAILED
@@ -242,7 +244,7 @@ peer_audit() {
 }
 
 fw() {
-	sudo AI_FW_MODE="$2" "$HERE/custom/ai-firewall/monitor-ai-firewall.sh" "$1" 2>&1 | tee -a "$W/results.txt" >&2
+	sudo AI_IFACE="$IFACE" AI_FW_MODE="$2" "$HERE/custom/examples/ai-firewall/monitor-ai-firewall.sh" "$1" 2>&1 | tee -a "$W/results.txt" >&2
 }
 
 cmd=$1

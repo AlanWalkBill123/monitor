@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::grant::{self, Credential, NodeSel, Scopes};
-use super::{audit, config, Cidr, Config, CONFIG_KEY};
+use super::{audit, config, Config, CONFIG_KEY};
 use crate::api::{answer, fail, Admin};
 use crate::Shared;
 
@@ -36,7 +36,9 @@ pub async fn status(_: Admin, State(app): State<Shared>) -> Response {
         .map(|c| {
             json!({
                 "id": c.id, "name": c.name, "assistant": c.assistant, "protocols": c.protocols, "nodes": c.nodes,
-                "scopes": c.scopes, "reach": c.reach, "created_at": c.created_at, "expires_at": c.expires_at,
+                "scopes": c.scopes, "created_at": c.created_at,
+                "needs_confirmation": c.model < grant::MODEL_NEUTRAL, "confirmed_at": c.confirmed_at,
+                "legacy_reach": (c.model < grant::MODEL_NEUTRAL).then_some(&c.reach), "expires_at": c.expires_at,
                 "revoked_at": c.revoked_at, "void_at": c.void_at, "void_reason": c.void_reason,
                 "status": c.status(now, &generation), "shown": c.shown, "rate": c.rate,
                 "old_until": (c.old_until > now).then_some(c.old_until), "rotated_at": c.rotated_at,
@@ -56,7 +58,14 @@ pub async fn status(_: Admin, State(app): State<Shared>) -> Response {
         "defaults": Config::default(),
         "enabled": app.ai.enabled.load(std::sync::atomic::Ordering::SeqCst),
         "listener": listener,
+        "source_restriction": listener.source_restriction(),
+        "legacy_blocked": listener.wider_than_custom12(),
         "refused_peers": app.ai.refused_peers.load(std::sync::atomic::Ordering::Relaxed),
+        "connections": {
+            "open": app.ai.open.load(std::sync::atomic::Ordering::Relaxed),
+            "max": super::serve::MAX_CONNECTIONS,
+            "refused_full": app.ai.refused_full.load(std::sync::atomic::Ordering::Relaxed),
+        },
         "state_problem": broken,
         "credentials": list,
         "today": if today.0 == day { json!({ "served": today.1, "refused": today.2, "rate_limited": today.3 }) } else { json!({ "served": 0, "refused": 0, "rate_limited": 0 }) },
@@ -65,7 +74,6 @@ pub async fn status(_: Admin, State(app): State<Shared>) -> Response {
         "default_scopes": grant::DEFAULT_SCOPES,
         "assistants": grant::ASSISTANTS,
         "max_days": grant::MAX_DAYS,
-        "public_route_available": grant::PUBLIC_ROUTE_AVAILABLE,
         "tools": super::mcp::tool_names(),
         "now": now,
     }))
@@ -88,6 +96,8 @@ pub struct ConfigIn {
     audit_days: i64,
     #[serde(default)]
     notify: super::Notify,
+    /// Legacy (custom.12), never settable: accepted only empty, and the
+    /// stored value is kept as it is.
     #[serde(default)]
     public_peers: Vec<String>,
 }
@@ -137,18 +147,13 @@ pub async fn put_config(
             "限额超出范围（全局 1–3000/分钟，历史查询 1–60/分钟，日志 1–90 天）",
         );
     }
-    if !c.public_peers.is_empty() {
-        if !grant::PUBLIC_ROUTE_AVAILABLE {
-            return answer(
-                StatusCode::BAD_REQUEST,
-                "公网路由在下一阶段（custom.13）开放，本版本只支持 NetBird 内网访问",
-            );
-        }
-        if c.public_peers.len() > 10 || c.public_peers.iter().any(|p| Cidr::parse(p).is_none()) {
-            return answer(StatusCode::BAD_REQUEST, "公网代理地址需为 IP 或 CIDR");
-        }
-    }
     let before = config(&app);
+    if !c.public_peers.is_empty() && c.public_peers != before.public_peers {
+        return answer(
+            StatusCode::BAD_REQUEST,
+            "访问路由已取消：网络来源由部署方控制，可选的来源限制用 --ai-allow-peer",
+        );
+    }
     let next = Config {
         enabled: c.enabled,
         allowed_hosts: c.allowed_hosts,
@@ -157,7 +162,7 @@ pub async fn put_config(
         history_per_min: c.history_per_min,
         audit_days: c.audit_days,
         notify: c.notify,
-        public_peers: c.public_peers,
+        public_peers: before.public_peers.clone(),
     };
     if c.enabled && !app.ai.creds.read().unwrap_or_else(|e| e.into_inner()).broken.is_empty() {
         return answer(StatusCode::CONFLICT, "AI 状态文件不可用，无法启用；请查看日志");
@@ -167,6 +172,7 @@ pub async fn put_config(
     if let Err(e) = saved {
         return fail(e);
     }
+    super::reload_config(&app);
     app.ai.enabled.store(next.enabled, std::sync::atomic::Ordering::SeqCst);
     if before.enabled != next.enabled {
         let what = if next.enabled { "外部接入已启用" } else { "外部接入已停用" };
@@ -191,8 +197,6 @@ pub struct CredIn {
     days: Option<i64>,
     #[serde(default)]
     rate: Option<u32>,
-    #[serde(default)]
-    reach: Option<Vec<String>>,
 }
 
 /// Validates the editable fields onto `c`. `days` applies on creation only.
@@ -241,13 +245,6 @@ fn apply(app: &crate::App, c: &mut Credential, i: CredIn) -> Result<(), String> 
         }
         _ => return Err("请明确选择节点范围：全部、指定节点或按分组".into()),
     }
-    let reach = i.reach.unwrap_or_else(|| vec!["private".into()]);
-    if reach.is_empty() || reach.iter().any(|r| !grant::REACHES.contains(&r.as_str())) {
-        return Err("访问路由不对".into());
-    }
-    if reach.iter().any(|r| r == "public") && !grant::PUBLIC_ROUTE_AVAILABLE {
-        return Err("公网路由在下一阶段（custom.13）开放".into());
-    }
     let rate = i.rate.unwrap_or(60);
     if !(1..=600).contains(&rate) {
         return Err("速率需在 1–600 次/分钟之间".into());
@@ -257,7 +254,6 @@ fn apply(app: &crate::App, c: &mut Credential, i: CredIn) -> Result<(), String> 
     c.protocols = protocols;
     c.scopes = scopes.names().iter().map(|s| (*s).to_owned()).collect();
     c.nodes = n;
-    c.reach = reach;
     c.rate = rate;
     Ok(())
 }
@@ -283,6 +279,10 @@ pub async fn create(
         id: grant::new_id(),
         created_at: now(),
         created_by: creator(&headers),
+        model: grant::MODEL_NEUTRAL,
+        // Never read since custom.13; what custom.12 needs to serve it after
+        // a rollback.
+        reach: vec![grant::LEGACY_REACH.to_owned()],
         ..Default::default()
     };
     if let Err(m) = apply(&app, &mut c, i) {
@@ -369,6 +369,45 @@ pub async fn rotate(
     }
 }
 
+/// `POST /api/ai-admin/credentials/{id}/confirm`: the administrator accepts
+/// that a credential issued before custom.13 is served wherever the AI
+/// listener is reachable, no longer only within custom.12's network rule
+/// (`super::legacy_admits`). Its secret, scopes and nodes stay as they are;
+/// its stored `reach` too, for a rollback. Logged.
+pub async fn confirm(_: Admin, State(app): State<Shared>, Path(id): Path<String>) -> Response {
+    let done = grant::change(&app, |all, generation| {
+        let Some(c) = all.iter_mut().find(|c| c.id == id) else { refuse!("凭据不存在") };
+        if c.status(now(), generation) != "active" {
+            refuse!("该凭据已失效，请新建");
+        }
+        if c.model >= grant::MODEL_NEUTRAL {
+            return Ok(String::new());
+        }
+        c.model = grant::MODEL_NEUTRAL;
+        c.confirmed_at = now();
+        Ok(c.name.clone())
+    });
+    match done {
+        Ok(name) => {
+            if !name.is_empty() {
+                audit::record(
+                    &app,
+                    audit::Event {
+                        at: now(),
+                        cred: id,
+                        name,
+                        op: "确认凭据适用新的网络模型".into(),
+                        reason: "confirmed".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
 /// `POST /api/ai-admin/credentials/{id}/revoke`: final, effective on the
 /// next request.
 pub async fn revoke(_: Admin, State(app): State<Shared>, Path(id): Path<String>) -> Response {
@@ -392,7 +431,7 @@ pub async fn revoke(_: Admin, State(app): State<Shared>, Path(id): Path<String>)
 pub async fn remove(_: Admin, State(app): State<Shared>, Path(id): Path<String>) -> Response {
     let done = grant::change(&app, |all, generation| {
         let Some(at) = all.iter().position(|c| c.id == id) else { refuse!("凭据不存在") };
-        if all[at].status(now(), generation) == "active" {
+        if all.get(at).is_some_and(|c| c.status(now(), generation) == "active") {
             refuse!("请先撤销再删除");
         }
         all.remove(at);

@@ -1,9 +1,10 @@
-// Enhanced fork (Phase 12): 外部接入. Credentials for AI assistants and
-// scripts, the optional AI listener's state, its access log, the API document
-// and connection recipes (src/ai/, custom/AI.md). Read-only for the
-// assistants: nothing here gives them a way to change the hub.
+// Enhanced fork (Phase 12, custom.13): 外部接入. Credentials for AI assistants
+// and scripts, the optional AI listener's state, its access log, the API
+// document and connection recipes (src/ai/, custom/AI.md). Read-only for the
+// assistants: nothing here gives them a way to change the hub. Network
+// exposure is the operator's: the page describes it, never assumes one.
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { AlertTriangle, Download, KeyRound, Plug, Plus, RefreshCw, RotateCw, Settings2, ShieldOff, Trash2 } from "lucide-react"
+import { AlertTriangle, CheckCircle2, Download, KeyRound, Plug, Plus, RefreshCw, RotateCw, Settings2, ShieldOff, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Command, copy, Field, Segments, SwitchRow } from "@/components/common"
@@ -16,11 +17,46 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 
 import { api } from "@/lib/api"
 import {
-  ago, ASSISTANT, type AuditEvent, baseUrl, CLOUD, type Config, type Credential, daysLeft, type Draft, draftError, nodeSummary, REASON,
-  recipes, SCOPE, sensitive, type Status, STATUS, VOID_REASON, when,
+  ago, ASSISTANT, type AuditEvent, baseUrl, CLOUD, type Config, type Credential, daysLeft, type Draft, draftError, hostProblem, nodeSummary,
+  OAUTH_ONLY, REASON, recipes, SCOPE, sensitive, type Status, STATUS, VOID_REASON, when,
 } from "@/lib/integrations"
 
 type Tab = "creds" | "log" | "docs" | "connect"
+
+/**
+ * The five things that decide who reaches what, kept apart: where the hub
+ * listens, which TCP peers it admits, the URL assistants are given, the
+ * host names it accepts, and the credentials (the table below).
+ */
+function Connection({ s }: { s: Status }) {
+  const legacy = s.credentials.filter((c) => c.status === "active" && c.needs_confirmation).length
+  const problem = hostProblem(s.config)
+  const row = (label: string, value: React.ReactNode, hint?: string) => (
+    <div className="grid gap-x-3 sm:grid-cols-[7rem_1fr]">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words">{value}{hint && <span className="block text-xs text-muted-foreground">{hint}</span>}</span>
+    </div>
+  )
+  return (
+    <div className="space-y-1.5 rounded-md border p-3 text-sm">
+      {row("监听地址", s.listener.configured ? <span className="font-mono">{s.listener.configured}</span> : <span className="text-muted-foreground">未监听</span>,
+        "启动参数 --ai-listen，任何地址均可（含 0.0.0.0、[::]）")}
+      {row("来源限制", s.source_restriction === "ranges"
+        ? <span className="font-mono">{s.listener.allow_peers.join("、")}</span>
+        : <span className="text-near">未限制</span>,
+        s.source_restriction === "ranges"
+          ? "可选的 --ai-allow-peer：只服务这些 TCP 对端地址，其余连接不回应。经反向代理时对端是代理的地址"
+          : "任何能连到此端口的网络都可以尝试认证；需要时用 --ai-allow-peer、防火墙或反向代理限制来源")}
+      {row("连接地址", s.config.base_url ? <span className="font-mono">{s.config.base_url}</span> : <span className="text-muted-foreground">未设置</span>,
+        "给助手使用的 URL，只用于生成连接说明；可以是 IP、IPv6 或域名，经 HTTPS 反向代理时填代理的地址")}
+      {problem && <p className="flex items-start gap-1.5 text-xs text-destructive sm:pl-[7.75rem]"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" />{problem}</p>}
+      {row("允许的主机名", s.config.allowed_hosts.length ? <span className="font-mono">{s.config.allowed_hosts.join("、")}</span> : <span className="text-muted-foreground">无（只接受 IP 地址）</span>,
+        "IP 地址总是允许；用域名访问时须列出，防止 DNS 重绑定")}
+      {row("凭据", <span>{s.credentials.filter((c) => c.status === "active").length} 个有效{legacy > 0 && <span className="ml-2 text-near">{legacy} 个旧凭据待确认</span>}</span>,
+        "每个凭据独立限定协议、节点、数据范围、有效期和速率；不随网络位置变化")}
+    </div>
+  )
+}
 
 function Header({ s, reload, onSettings }: { s: Status; reload: () => void; onSettings: () => void }) {
   const [confirm, setConfirm] = useState<"on" | "off" | "void" | null>(null)
@@ -81,15 +117,14 @@ function Header({ s, reload, onSettings }: { s: Status; reload: () => void; onSe
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />AI 状态文件不可用，所有凭据都被拒绝：{s.state_problem}
         </p>
       )}
-      <div className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-4">
+      <Connection s={s} />
+      <div className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <span>今日 请求 <b>{s.today.served}</b> · 拒绝 <b>{s.today.refused}</b> · 限流 <b>{s.today.rate_limited}</b></span>
-        <span>允许来源 {s.listener.allow_peers.length ? s.listener.allow_peers.join("、") : <span className="text-near">未限制（仅限非通配监听地址）</span>}</span>
-        <span>拒绝连接 {s.refused_peers} 次</span>
-        <span>访问地址 {s.config.base_url || <span className="text-muted-foreground">未设置</span>}</span>
+        <span>连接 <b>{s.connections.open}</b>/{s.connections.max} · 满额拒绝 {s.connections.refused_full} 次</span>
+        {s.source_restriction === "ranges" && <span>来源限制拒绝连接 {s.refused_peers} 次</span>}
       </div>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <span className="flex items-center gap-1"><AlertTriangle className="size-3.5 text-near" />进程内隔离：AI 接口与监控共用同一进程，独立路由但不是沙箱。</span>
-        <span>本版本只支持 NetBird 内网访问；公网路由与 OAuth（ChatGPT 等云端助手）在下一阶段。</span>
+        <span className="flex items-center gap-1"><AlertTriangle className="size-3.5 text-near" />网络暴露（防火墙、VPN、反向代理、HTTPS）由部署方负责，hub 只负责认证、权限、限额和日志。公网部署前请阅读 custom/AI.md「部署方式」和「公网暴露评审」。</span>
         <button type="button" className="ml-auto text-destructive underline-offset-2 hover:underline" onClick={() => setConfirm("void")}>全部作废…</button>
       </div>
       <Dialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>
@@ -97,7 +132,7 @@ function Header({ s, reload, onSettings }: { s: Status; reload: () => void; onSe
           <DialogHeader>
             <DialogTitle>{confirm === "on" ? "启用外部接入" : confirm === "off" ? "紧急停用" : "全部作废"}</DialogTitle>
             <DialogDescription>
-              {confirm === "on" && "持有有效凭据的助手将能按各自的节点和数据范围只读访问监控数据。确认 Docker 端口发布和主机防火墙已按 custom/AI.md 配置。"}
+              {confirm === "on" && `持有有效凭据的助手将能按各自的节点和数据范围只读访问监控数据。来源限制：${s.source_restriction === "none" ? "未限制，任何能连到此端口的网络都可以尝试认证" : s.listener.allow_peers.join("、")}。请确认端口的网络暴露符合预期。`}
               {confirm === "off" && "立即停止所有 AI 请求（返回 503）。凭据保留，之后可以重新启用。"}
               {confirm === "void" && "所有现有凭据立即作废且不能恢复，只能重新签发；外部接入同时停用。用于整机快照回滚、怀疑泄露等情况。"}
             </DialogDescription>
@@ -155,13 +190,16 @@ function SettingsDialog({ s, onClose, onSaved }: { s: Status; onClose: () => voi
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>外部接入设置</DialogTitle>
-          <DialogDescription>监听地址和允许的来源由启动参数 --ai-listen、--ai-allow-peer 决定，这里不能修改。</DialogDescription>
+          <DialogDescription>监听地址和可选的来源限制由启动参数 --ai-listen、--ai-allow-peer 决定，这里不能修改。</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
-          <Field label="访问地址" hint="助手连接用的地址，只用于生成连接说明，例如 http://100.x.y.z:28082">
-            <Input value={c.base_url} placeholder="http://<Hub 的 NetBird IP>:28082" onChange={(e) => setC({ ...c, base_url: e.target.value })} />
+          <Field label="连接地址" hint="助手连接用的 URL，只用于生成连接说明。可以是 IP、IPv6 或域名，例如 http://192.0.2.10:28082、https://monitor.example.com">
+            <Input value={c.base_url} placeholder="https://monitor.example.com" onChange={(e) => setC({ ...c, base_url: e.target.value })} />
           </Field>
-          <Field label="允许的主机名" hint="IP 地址总是允许；用域名访问时在此列出（每行一个），其他主机名一律拒绝，防止 DNS 重绑定">
+          {hostProblem({ ...c, allowed_hosts: hosts.split(/\s+/).filter(Boolean) }) && (
+            <p className="text-xs text-destructive">{hostProblem({ ...c, allowed_hosts: hosts.split(/\s+/).filter(Boolean) })}</p>
+          )}
+          <Field label="允许的主机名" hint="IP 地址总是允许；用域名访问（包括经保留 Host 的反向代理）时在此列出，每行一个，其他主机名一律拒绝，防止 DNS 重绑定">
             <textarea className="min-h-16 w-full rounded-md border bg-transparent px-3 py-2 text-sm" value={hosts} onChange={(e) => setHosts(e.target.value)} />
           </Field>
           <div className="grid grid-cols-3 gap-3">
@@ -247,13 +285,17 @@ function CredDialog({ s, edit, onClose, onDone }: {
               <Select value={d.assistant} onValueChange={(v) => setD({ ...d, assistant: v })}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent position="popper">
-                  {s.assistants.map((a) => <SelectItem key={a} value={a}>{ASSISTANT[a] ?? a}{CLOUD.has(a) ? "（云端，下一阶段）" : ""}</SelectItem>)}
+                  {s.assistants.map((a) => <SelectItem key={a} value={a}>{ASSISTANT[a] ?? a}{OAUTH_ONLY.has(a) ? "（需要 OAuth，尚未支持）" : CLOUD.has(a) ? "（云端）" : ""}</SelectItem>)}
                 </SelectContent>
               </Select>
             </Field>
           </div>
           {CLOUD.has(d.assistant) && (
-            <p className="text-xs text-near">云端助手从厂商服务器连接，无法访问 NetBird 内网地址；公网路由（Grok Bot、xAI API 用静态凭据）和 OAuth（ChatGPT 等）在下一阶段开放。现在签发的凭据在那之前无法被它使用。</p>
+            <p className="text-xs text-near">
+              {OAUTH_ONLY.has(d.assistant)
+                ? "该助手需要 OAuth 授权，本版本尚未支持；签发的静态凭据它无法使用。"
+                : "云端助手从厂商服务器连接，需要它能访问的地址（通常是经反向代理的公网 HTTPS 域名）。建议只开 MCP、只给需要的节点和数据、较短有效期。"}
+            </p>
           )}
           <Field label="协议">
             <div className="flex gap-4 text-sm">
@@ -347,6 +389,19 @@ function Credentials({ s, reload, onSecret }: { s: Status; reload: () => void; o
   const [dialog, setDialog] = useState<{ edit: Credential | null } | null>(null)
   const [rotate, setRotate] = useState<Credential | null>(null)
   const [grace, setGrace] = useState("0")
+  const [confirming, setConfirming] = useState<Credential | null>(null)
+  async function doConfirm() {
+    if (!confirming) return
+    try {
+      await api(`/ai-admin/credentials/${confirming.id}/confirm`, { method: "POST" })
+      toast.success("已确认，该凭据按新的网络模型使用")
+      setConfirming(null)
+      reload()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+  const legacy = s.credentials.filter((c) => c.status === "active" && c.needs_confirmation)
   async function act(c: Credential, what: "revoke" | "delete") {
     try {
       if (what === "revoke") await api(`/ai-admin/credentials/${c.id}/revoke`, { method: "POST" })
@@ -374,6 +429,16 @@ function Credentials({ s, reload, onSecret }: { s: Status; reload: () => void; o
         <p className="text-sm text-muted-foreground">每个凭据只能读取选定节点的选定数据。撤销在下一个请求起生效。</p>
         <Button size="sm" className="ml-auto" onClick={() => setDialog({ edit: null })}><Plus className="size-4" />新建凭据</Button>
       </div>
+      {legacy.length > 0 && (
+        <Card className="gap-1.5 border-near/40 p-3 text-sm">
+          <p className="flex items-center gap-1.5 font-medium text-near"><AlertTriangle className="size-4" />{legacy.length} 个凭据签发于 custom.13 之前，待确认</p>
+          <p className="text-xs text-muted-foreground">
+            旧版只在受限的网络条件下服务（有来源限制或非通配监听地址）。在确认或重新签发之前，这些凭据仍只在原来的条件下可用
+            {s.legacy_blocked ? "；当前监听是通配地址且未限制来源，它们的请求会被拒绝（403）" : "；当前监听符合原条件，它们照常可用"}。
+            确认后凭据不再受网络位置限制，只按协议、节点、数据范围、有效期和速率授权。
+          </p>
+        </Card>
+      )}
       <Card className="gap-0 overflow-x-auto p-0">
         <table className="w-full text-sm">
           <thead className="border-b text-left text-xs text-muted-foreground">
@@ -398,11 +463,13 @@ function Credentials({ s, reload, onSecret }: { s: Status; reload: () => void; o
                   <td className="px-3 py-2 whitespace-nowrap">{ago(c.stats?.last_at, s.now)}{c.stats && <div className="text-xs text-muted-foreground">{c.stats.requests} 次 · 拒绝 {c.stats.refused}</div>}</td>
                   <td className="px-3 py-2 whitespace-nowrap">
                     <Badge variant="outline" className={tone}>{label}</Badge>
+                    {c.status === "active" && c.needs_confirmation && <Badge variant="outline" className="ml-1 border-near/40 text-near">待确认</Badge>}
                     {c.status === "void" && <div className="text-xs text-muted-foreground">{VOID_REASON[c.void_reason] ?? c.void_reason}</div>}
                   </td>
                   <td className="px-3 py-2 whitespace-nowrap text-right">
                     {c.status === "active" ? (
                       <div className="flex justify-end gap-1">
+                        {c.needs_confirmation && <Button size="sm" variant="ghost" className="h-7 px-2 text-near" onClick={() => setConfirming(c)}><CheckCircle2 className="size-3.5" />确认</Button>}
                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setDialog({ edit: c })}>编辑</Button>
                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => { setGrace("0"); setRotate(c) }}><RotateCw className="size-3.5" />轮换</Button>
                         <Button size="sm" variant="ghost" className="h-7 px-2 text-destructive" onClick={() => act(c, "revoke")}>撤销</Button>
@@ -421,6 +488,21 @@ function Credentials({ s, reload, onSecret }: { s: Status; reload: () => void; o
         <CredDialog s={s} edit={dialog.edit} onClose={() => setDialog(null)}
           onDone={(secret) => { setDialog(null); reload(); if (secret) onSecret(secret) }} />
       )}
+      <Dialog open={confirming !== null} onOpenChange={(o) => !o && setConfirming(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>确认「{confirming?.name}」</DialogTitle>
+            <DialogDescription>
+              该凭据签发于 custom.13 之前，当时只在有来源限制或非通配监听地址时服务。确认后，凡是能连到 AI 端口的网络都可以使用它（仍需凭据本身，并受协议、节点、数据范围、有效期和速率限制）。
+              密钥不变。如果不确定它是否泄露过，请改为轮换或新建。此操作记入访问日志。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirming(null)}>取消</Button>
+            <Button onClick={doConfirm}>确认</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={rotate !== null} onOpenChange={(o) => !o && setRotate(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -461,7 +543,7 @@ function Log({ s }: { s: Status }) {
         </Select>
         <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={refused} onChange={(e) => setRefused(e.target.checked)} />只看拒绝</label>
         <Button size="sm" variant="ghost" onClick={load} aria-label="刷新"><RefreshCw className="size-4" /></Button>
-        <span className="text-xs text-muted-foreground">不记录凭据、请求头或自由文本；来源是 AI 端口看到的 TCP 对端地址。</span>
+        <span className="text-xs text-muted-foreground">不记录凭据、请求头或自由文本；来源是 AI 端口看到的 TCP 对端地址，经反向代理时是代理的地址（从不采信 X-Forwarded-For 等转发头）。</span>
       </div>
       <Card className="gap-0 overflow-x-auto p-0">
         <table className="w-full text-sm">
@@ -560,12 +642,12 @@ function Docs({ s }: { s: Status }) {
 function Connect({ s }: { s: Status }) {
   const base = baseUrl(s.config, s.listener.configured || "0.0.0.0:28082")
   const rows: [string, string, string][] = [
-    ["Claude Code", "可用", "本机 CLI，经 NetBird 访问；静态凭据放在环境变量"],
+    ["Claude Code", "可用", "本机 CLI，需要能访问连接地址；静态凭据放在环境变量"],
     ["Codex", "可用", "本机 CLI/IDE，bearer_token_env_var"],
     ["Grok CLI", "可用", "本机 CLI，--header"],
     ["脚本 / REST", "可用", "Authorization: Bearer"],
-    ["Grok Bot、xAI API", "下一阶段", "在 xAI 云端运行，需要公网路由（静态凭据即可，不依赖 OAuth）"],
-    ["ChatGPT、dots、Meta Muse、Grok 应用", "下一阶段", "需要公网路由和 OAuth"],
+    ["Grok Bot、xAI API", "可用（静态凭据）", "在 xAI 云端运行：连接地址须是 xAI 能访问的公网 HTTPS 地址（反向代理）"],
+    ["ChatGPT、dots、Meta Muse、Grok 应用", "尚未支持", "需要 OAuth"],
   ]
   return (
     <div className="space-y-4">
@@ -575,14 +657,14 @@ function Connect({ s }: { s: Status }) {
             {rows.map(([a, st, how]) => (
               <tr key={a} className="border-b last:border-0">
                 <td className="px-3 py-2 font-medium whitespace-nowrap">{a}</td>
-                <td className="px-3 py-2 whitespace-nowrap"><Badge variant="outline" className={st === "可用" ? "" : "text-muted-foreground"}>{st}</Badge></td>
+                <td className="px-3 py-2 whitespace-nowrap"><Badge variant="outline" className={st.startsWith("可用") ? "" : "text-muted-foreground"}>{st}</Badge></td>
                 <td className="px-3 py-2 text-muted-foreground">{how}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
-      {["claude_code", "codex", "grok_cli", "script"].map((a) => (
+      {["claude_code", "codex", "grok_cli", "grok_bot", "script"].map((a) => (
         <Card key={a} className="gap-2 p-4">
           <span className="text-sm font-medium">{ASSISTANT[a]}</span>
           {recipes(a, base).slice(0, 1).map((r) => <Command key={r.title}>{r.text}</Command>)}

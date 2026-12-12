@@ -1,9 +1,14 @@
 #!/bin/sh
-# Enhanced fork (Phase 12): keeps the Docker-published AI port reachable only
-# through the NetBird interface (custom/AI.md, "生产环境部署").
+# Enhanced fork: an OPTIONAL deployment example, not something the hub needs
+# or runs (custom/AI.md, "部署方式", scenario 4 "主机防火墙"). For a host that
+# publishes the AI port with Docker and wants its own firewall to admit it
+# only from one interface, typically a VPN or overlay network. A provider
+# firewall, a reverse proxy, a listener on a specific address, or
+# --ai-allow-peer are other ways to the same end; use whichever fits.
 #
-#   monitor-ai-firewall.sh apply|verify|remove|status
-#   environment: AI_PORT (default 28082), AI_IFACE (default wt0),
+#   AI_IFACE=<interface> monitor-ai-firewall.sh apply|verify|remove|status
+#   environment: AI_IFACE (required: the interface that may reach the port),
+#                AI_PORT (default 28082),
 #                AI_FW_MODE (auto | nft | docker-user; default auto)
 #
 # Docker publishes ports by DNAT in its own chains, before UFW or the INPUT
@@ -23,20 +28,24 @@
 #
 # Failures are loud: apply verifies what it loaded and exits non-zero when the
 # rule is not in place, so the systemd unit fails and shows in
-# `systemctl --failed`; verify exits non-zero too. The hub has its own second
-# layer: a wildcard AI listener refuses to start without --ai-allow-peer, so
-# even with no host rule an outside connection is closed without an answer.
+# `systemctl --failed`; verify exits non-zero too. For a second layer in the
+# hub itself, add --ai-allow-peer with the same peers.
 #
-# NetBird down: wt0 absent, so every connection to the port is dropped (the
-# rule matches "not wt0"); nothing is reloaded when it returns.
+# The interface down or absent (a VPN not up yet): every connection to the
+# port is dropped, since the rule matches "not AI_IFACE"; nothing is reloaded
+# when it returns.
 set -eu
 PORT=${AI_PORT:-28082}
-IFACE=${AI_IFACE:-wt0}
+IFACE=${AI_IFACE:-}
 MODE=${AI_FW_MODE:-auto}
 COMMENT=monitor-ai-only-via-$IFACE
 
 case $PORT in '' | *[!0-9]*) echo "AI_PORT must be a number" >&2; exit 2 ;; esac
-case $IFACE in '' | *[!A-Za-z0-9_.-]*) echo "AI_IFACE must be an interface name" >&2; exit 2 ;; esac
+# Required for every command: the DOCKER-USER rule is matched by it.
+case $IFACE in
+'') echo "AI_IFACE is required: the interface that may reach port $PORT (no default)" >&2; exit 2 ;;
+*[!A-Za-z0-9_.-]*) echo "AI_IFACE must be an interface name" >&2; exit 2 ;;
+esac
 
 if [ "$MODE" = auto ]; then
 	if command -v nft >/dev/null 2>&1; then MODE=nft; else MODE=docker-user; fi

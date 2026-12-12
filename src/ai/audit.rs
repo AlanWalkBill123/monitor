@@ -211,7 +211,7 @@ pub fn flush(app: &App) {
     let oldest = day_of(app, now - keep * 86_400);
     if let Ok(rows) = app.db.prefixed(AUDIT_PREFIX) {
         for (k, _) in rows {
-            if k[AUDIT_PREFIX.len()..] < *oldest.as_str() {
+            if k.strip_prefix(AUDIT_PREFIX).is_some_and(|day| day < oldest.as_str()) {
                 writes.push((k, None));
             }
         }

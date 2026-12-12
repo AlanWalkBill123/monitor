@@ -1,4 +1,4 @@
-// Enhanced fork (Phase 12): 外部接入. Wording and derivations for the page
+// Enhanced fork (Phase 12, custom.13): 外部接入. Wording and derivations for the page
 // (pages/Integrations.tsx); the hub decides everything (src/ai/), this only
 // describes it.
 
@@ -13,7 +13,11 @@ export type Credential = {
   protocols: string[]
   nodes: NodeSel
   scopes: string[]
-  reach: string[]
+  /** Issued before custom.13 and not yet confirmed for the network-neutral model. */
+  needs_confirmation: boolean
+  confirmed_at: number
+  /** custom.12's stored reach, shown only while confirmation is pending. */
+  legacy_reach: string[] | null
   created_at: number
   expires_at: number
   revoked_at: number
@@ -35,6 +39,7 @@ export type Config = {
   history_per_min: number
   audit_days: number
   notify: { dead_token: boolean; lockout: boolean; switch: boolean }
+  /** Legacy (custom.12), never edited here; sent back as it came. */
   public_peers: string[]
 }
 
@@ -42,8 +47,13 @@ export type Status = {
   config: Config
   defaults: Config
   enabled: boolean
-  listener: { configured: string; bound: boolean; error: string; since: number; allow_peers: string[] }
+  listener: { configured: string; bound: boolean; error: string; since: number; allow_peers: string[]; wildcard: boolean }
+  /** none: every peer that reaches the port may try to authenticate. */
+  source_restriction: "none" | "ranges"
+  /** Unconfirmed credentials from before custom.13 are refused on this listener. */
+  legacy_blocked: boolean
   refused_peers: number
+  connections: { open: number; max: number; refused_full: number }
   state_problem: string
   credentials: Credential[]
   today: { served: number; refused: number; rate_limited: number }
@@ -52,7 +62,6 @@ export type Status = {
   default_scopes: string[]
   assistants: string[]
   max_days: number
-  public_route_available: boolean
   tools: string[]
   now: number
 }
@@ -86,7 +95,13 @@ export const ASSISTANT: Record<string, string> = {
   other: "其他",
 }
 
-/** Assistants that run in their vendor's cloud and cannot reach a NetBird-only address. */
+/**
+ * Assistants that run in their vendor's cloud: they connect from the vendor's
+ * servers, so they need an address those can reach (in practice a public
+ * HTTPS name through a reverse proxy). ChatGPT-type apps also need OAuth,
+ * which is not offered yet.
+ */
+export const OAUTH_ONLY = new Set(["chatgpt", "muse", "grok_app"])
 export const CLOUD = new Set(["grok_bot", "xai_api", "chatgpt", "muse", "grok_app"])
 
 export const SCOPE: Record<string, { label: string; sensitive?: boolean; hint: string }> = {
@@ -123,7 +138,9 @@ export const REASON: Record<string, string> = {
   rotated: "已轮换的旧密钥",
   scope: "缺少数据范围",
   protocol: "协议未授权",
-  reach: "路由未授权",
+  legacy_network: "旧凭据待确认",
+  reach: "路由未授权（旧版）",
+  confirmed: "管理员确认",
   rate: "超出速率",
   busy: "繁忙",
   timeout: "超时",
@@ -183,7 +200,32 @@ export function draftError(d: Draft, maxDays: number): string | null {
 export function baseUrl(config: Config, listen: string): string {
   if (config.base_url) return config.base_url
   const port = listen.split(":").pop() || "28082"
-  return `http://<Hub 的 NetBird IP>:${port}`
+  return `http://<Hub 地址>:${port}`
+}
+
+/** Whether `host` (no port, no brackets) is an IP literal, which the hub always accepts. */
+export function isIpLiteral(host: string): boolean {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host.split(".").every((p) => Number(p) <= 255)
+  return host.includes(":") && /^[0-9a-fA-F:.]+$/.test(host)
+}
+
+/**
+ * Why the configured connection URL would be refused by the hub's Host check,
+ * or null: a host name has to be listed under 允许的主机名 (a reverse proxy
+ * that keeps the client's Host header sends that name).
+ */
+export function hostProblem(config: Config): string | null {
+  if (!config.base_url) return null
+  let host: string
+  try {
+    host = new URL(config.base_url).hostname
+  } catch {
+    return "连接地址不是有效的 URL"
+  }
+  const bare = host.replace(/^\[|\]$/g, "")
+  if (isIpLiteral(bare)) return null
+  const listed = config.allowed_hosts.some((h) => h.toLowerCase() === bare.toLowerCase() || h.toLowerCase().split(":")[0] === bare.toLowerCase())
+  return listed ? null : `连接地址的主机名 ${bare} 不在「允许的主机名」中，请求会被拒绝（403）`
 }
 
 /**
@@ -206,6 +248,15 @@ export function recipes(assistant: string, base: string): { title: string; text:
       ]
     case "grok_cli":
       return [{ title: "Grok CLI", text: `grok mcp add --transport http monitor ${mcp} \\\n  --header "Authorization: Bearer \${MONITOR_AI_TOKEN}"` }, curl]
+    case "grok_bot":
+    case "xai_api":
+      return [
+        {
+          title: "xAI API 远程 MCP（Responses API 的 tools）",
+          text: `{\n  "type": "mcp",\n  "server_url": "${mcp}",\n  "server_label": "monitor",\n  "authorization": "<凭据，从密钥管理读取>"\n}`,
+        },
+        { title: "xAI SDK（Python）", text: `mcp(server_url="${mcp}", server_label="monitor",\n    extra_headers={"Authorization": "Bearer " + os.environ["MONITOR_AI_TOKEN"]})` },
+      ]
     case "script":
     case "other":
       return [curl, { title: "MCP（任何支持 Streamable HTTP 的客户端）", text: `URL: ${mcp}\nHeader: Authorization: Bearer <凭据>` }]

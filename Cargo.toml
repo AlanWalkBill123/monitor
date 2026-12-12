@@ -34,6 +34,10 @@ tower-http = { version = "0.6", features = ["limit", "compression-gzip"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+# Enhanced fork (custom.13): the AI listener reads an MCP body whole, under
+# its limit, before the SDK sees it (src/ai/mod.rs `whole_body`). Already in
+# the tree through axum and hyper-util.
+http-body-util = "0.1"
 # Theme archives. Both are pure Rust: the release binary is built with `cross`
 # and the image is FROM scratch, which rules out a C dependency or an external
 # tar.

@@ -376,7 +376,7 @@ impl Page {
         }
         let end = (self.offset + self.limit).min(list.len());
         let next = (end < list.len()).then(|| encode_cursor(end));
-        Ok((&list[self.offset..end], next))
+        Ok((list.get(self.offset..end).unwrap_or_default(), next))
     }
 }
 
@@ -714,7 +714,8 @@ fn exposure_counts(app: &App, v: &View) -> Q {
         let s = exposure_state(st, v.online(n.id), v.now);
         *by.entry(s).or_default() += 1;
         if let Some(st) = st.filter(|_| matches!(s, "ok" | "partial")) {
-            unexpected += exposure::summary(st)["unexpected"].as_u64().unwrap_or(0);
+            unexpected +=
+                exposure::summary(st).get("unexpected").and_then(serde_json::Value::as_u64).unwrap_or(0);
             if !st.reviewed {
                 unreviewed += 1;
             }
@@ -790,8 +791,8 @@ pub fn exposure(app: &App, g: &Grant, only: Option<i64>, changes: bool, since_da
     if changes {
         let c = exposure_changes(app, g, only, since_days, Page { limit, offset: 0 })?;
         if let Some(m) = o.as_object_mut() {
-            m.insert("changes".into(), c["changes"].clone());
-            m.insert("changes_next_cursor".into(), c["next_cursor"].clone());
+            m.insert("changes".into(), c.get("changes").cloned().unwrap_or_default());
+            m.insert("changes_next_cursor".into(), c.get("next_cursor").cloned().unwrap_or_default());
         }
     }
     Ok(o)
@@ -811,7 +812,7 @@ pub fn exposure_changes(app: &App, g: &Grant, only: Option<i64>, since_days: i64
     let since = v.now - since_days * 86_400;
     let mut list = Vec::new();
     for (k, raw) in app.db.prefixed(exposure::LOG_PREFIX)?.into_iter().rev() {
-        let mut parts = k[exposure::LOG_PREFIX.len()..].split('-');
+        let mut parts = k.strip_prefix(exposure::LOG_PREFIX).unwrap_or_default().split('-');
         let at: i64 = parts.next().and_then(|t| t.parse().ok()).unwrap_or(0);
         if at < since {
             break;

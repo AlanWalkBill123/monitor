@@ -1094,6 +1094,7 @@ dependencies = [
  "flate2",
  "futures-core",
  "hex",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "mime_guess",

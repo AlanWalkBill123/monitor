@@ -1,5 +1,5 @@
-# Enhanced fork (Phase 12): loads the monitor-ai firewall rule at boot.
-# Install (custom/AI.md, "生产环境部署"): copy monitor-ai-firewall.sh to
+# Enhanced fork: OPTIONAL example (custom/AI.md, "部署方式", scenario 4).
+# Loads the monitor-ai firewall rule at boot. Install: set AI_IFACE below, copy monitor-ai-firewall.sh to
 # /usr/local/sbin/ (0755, root), this file and the two -check files to
 # /etc/systemd/system/, then
 #   systemctl daemon-reload
@@ -8,7 +8,7 @@
 # AI port without the rule. `apply` verifies what it loaded and fails the
 # unit when the rule is not in place (visible in `systemctl --failed`).
 [Unit]
-Description=monitor-ai: AI port reachable only via NetBird
+Description=monitor-ai (example): AI port reachable only via AI_IFACE
 Before=docker.service
 After=nftables.service
 Wants=network-pre.target
@@ -17,7 +17,9 @@ Before=network-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment=AI_PORT=28082 AI_IFACE=wt0 AI_FW_MODE=auto
+# Set AI_IFACE to the interface that may reach the port (no default: the
+# unit fails until it is set).
+Environment=AI_PORT=28082 AI_IFACE= AI_FW_MODE=auto
 ExecStart=/usr/local/sbin/monitor-ai-firewall.sh apply
 ExecStop=/usr/local/sbin/monitor-ai-firewall.sh remove
 

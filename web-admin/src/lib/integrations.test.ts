@@ -2,7 +2,7 @@
 // Enhanced fork (Phase 12): 外部接入 wording and derivations.
 import assert from "node:assert/strict"
 
-import { baseUrl, daysLeft, draftError, nodeSummary, recipes, sensitive, SCOPE, type Config, type Draft } from "./integrations.ts"
+import { baseUrl, daysLeft, draftError, hostProblem, isIpLiteral, nodeSummary, recipes, sensitive, SCOPE, type Config, type Draft } from "./integrations.ts"
 
 const draft = (over: Partial<Draft>): Draft => ({
   name: "laptop", assistant: "claude_code", protocols: ["mcp"], nodes: { mode: "all", ids: [], groups: [] },
@@ -27,18 +27,29 @@ assert.equal(daysLeft(100 + 86_400 * 2 + 1, 100), 3)
 assert.equal(daysLeft(50, 100), 0)
 
 const cfg = (base_url: string) => ({ base_url } as Config)
-assert.equal(baseUrl(cfg(""), "0.0.0.0:28082"), "http://<Hub 的 NetBird IP>:28082")
-assert.equal(baseUrl(cfg("http://100.64.1.2:28082"), "0.0.0.0:28082"), "http://100.64.1.2:28082")
+assert.equal(baseUrl(cfg(""), "0.0.0.0:28082"), "http://<Hub 地址>:28082")
+assert.equal(baseUrl(cfg("https://monitor.example.com"), "0.0.0.0:28082"), "https://monitor.example.com")
+assert.equal(baseUrl(cfg("http://[2001:db8::5]:28082"), "[::]:28082"), "http://[2001:db8::5]:28082")
+
+// the Host check, as the hub applies it: IP literals pass, names must be listed
+const hosts = (base_url: string, allowed_hosts: string[]) => ({ base_url, allowed_hosts } as Config)
+assert.ok(isIpLiteral("192.0.2.5") && isIpLiteral("2001:db8::5") && !isIpLiteral("999.1.1.1") && !isIpLiteral("example.com"))
+assert.equal(hostProblem(hosts("http://192.0.2.5:28082", [])), null)
+assert.equal(hostProblem(hosts("http://[2001:db8::5]:28082", [])), null)
+assert.equal(hostProblem(hosts("https://monitor.example.com", ["monitor.example.com"])), null)
+assert.equal(hostProblem(hosts("https://Monitor.Example.com", ["monitor.example.com:443"])), null)
+assert.match(hostProblem(hosts("https://monitor.example.com", []))!, /不在「允许的主机名」中/)
+assert.equal(hostProblem(hosts("", [])), null)
 
 // recipes reference the token through an environment variable, never inline
-for (const a of ["claude_code", "codex", "grok_cli", "script"]) {
-  const r = recipes(a, "http://100.64.1.2:28082")
+for (const a of ["claude_code", "codex", "grok_cli", "script", "grok_bot", "xai_api"]) {
+  const r = recipes(a, "https://monitor.example.com")
   assert.ok(r.length > 0, a)
   for (const { text } of r) assert.ok(!/mai_[A-Za-z0-9_-]{8}/.test(text), `${a}: ${text}`)
 }
 assert.ok(recipes("claude_code", "http://h:1")[0].text.includes("${MONITOR_AI_TOKEN}"))
-// cloud assistants get no private recipe: they cannot reach NetBird
+// static-token MCP for xAI; OAuth-only apps get no recipe yet
+assert.ok(recipes("grok_bot", "https://h")[0].text.includes('"server_url": "https://h/mcp"'))
 assert.deepEqual(recipes("chatgpt", "http://h:1"), [])
-assert.deepEqual(recipes("grok_bot", "http://h:1"), [])
 
 console.log("integrations: ok")

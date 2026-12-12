@@ -6,17 +6,39 @@
 //! every call. Nothing of the main router is mounted here: no panel, no
 //! admin or sign-in API, no agent, install, backup or settings route.
 //!
+//! Network exposure is the operator's choice (custom/AI.md, "部署方式"): the
+//! hub binds whatever `--ai-listen` names and assumes no VPN, firewall or
+//! proxy. Its own protections hold wherever the port is reachable from.
+//!
 //! Each request passes, in order:
-//! 1. the accept loop's peer check (`--ai-allow-peer`, the TCP peer address,
-//!    never a header): an outside peer gets no HTTP answer at all;
+//! 1. [`serve`]: the connection cap, the request-head limits and timeouts,
+//!    and, only when `--ai-allow-peer` names ranges, the peer check on the
+//!    TCP peer address (never a header): a peer outside them gets no HTTP
+//!    answer at all;
 //! 2. [`outer`]: Host and Origin checks, tokens in the query string refused,
 //!    the global switch, the body ceiling;
 //! 3. routing: an unknown path is 404 before any authentication;
-//! 4. [`gate`]: the pre-authentication throttle, the bearer token, the
-//!    route's reach, the protocol, the rate limits, the in-flight ceiling
-//!    and the timeout, then the access log.
+//! 4. [`gate`]: the pre-authentication throttle, the bearer token, a
+//!    credential from before custom.13 held to its old network boundary
+//!    until confirmed ([`legacy_admits`]), the protocol, the rate limits,
+//!    the in-flight ceiling and the timeout, then the access log.
 //!
 //! Authorization by scope and node happens in the handlers, through `query`.
+//! A forwarded header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) is never
+//! read: behind a reverse proxy the peer is the proxy.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod admin;
 pub mod audit;
@@ -24,10 +46,11 @@ pub mod grant;
 pub mod mcp;
 pub mod query;
 pub mod rest;
+pub mod serve;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -89,8 +112,9 @@ pub struct Config {
     pub history_per_min: u32,
     pub audit_days: i64,
     pub notify: Notify,
-    /// The public route's proxy addresses (CIDR), custom.13a. A request from
-    /// one of them has the `public` reach. Empty: no request is public.
+    /// Legacy (custom.12): proxy addresses whose requests had the `public`
+    /// reach. Never settable (always empty unless edited by hand), kept so a
+    /// rollback finds the field and read only by [`legacy_admits`].
     pub public_peers: Vec<String>,
 }
 
@@ -109,8 +133,19 @@ impl Default for Config {
     }
 }
 
+/// `ai_config` as last loaded. Every request reads it twice, so it is held
+/// in memory: reading the setting would take the database connection's lock,
+/// which agent reports and inspections wait on, once per request, refused
+/// requests included.
 pub fn config(app: &App) -> Config {
-    app.db.get(CONFIG_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    app.ai.config.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Reads `ai_config` from the database into the cache; after every write of
+/// it, a restore, and at startup.
+pub fn reload_config(app: &App) {
+    let c: Config = app.db.get(CONFIG_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    *app.ai.config.write().unwrap_or_else(|e| e.into_inner()) = c;
 }
 
 /// An address range, `a.b.c.d/n` or `x::/n`; a bare address is a /32 or
@@ -217,7 +252,7 @@ type Count = (u32, Instant, Option<Instant>);
 
 #[derive(Default)]
 pub struct Throttle {
-    seen: Mutex<HashMap<IpAddr, Count>>,
+    seen: Mutex<(HashMap<IpAddr, Count>, Option<Instant>)>,
 }
 
 impl Throttle {
@@ -230,17 +265,23 @@ impl Throttle {
 
     pub fn locked(&self, ip: IpAddr) -> bool {
         let map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&Self::key(ip)).and_then(|e| e.2).is_some_and(|until| Instant::now() < until)
+        map.0.get(&Self::key(ip)).and_then(|e| e.2).is_some_and(|until| Instant::now() < until)
     }
 
     /// Counts one unknown token; true when this one locks the address.
     pub fn fail(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
-        let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, (_, first, until)| {
-            now.duration_since(*first) < LOCK_WINDOW || until.is_some_and(|u| now < u)
-        });
-        if map.len() > 10_000 {
+        let mut guard = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, pruned) = &mut *guard;
+        // Pruning walks every entry: at most once a second, not per refusal,
+        // so a flood from many addresses costs a lookup each.
+        if pruned.is_none_or(|p| now.duration_since(p) >= Duration::from_secs(1)) {
+            map.retain(|_, (_, first, until)| {
+                now.duration_since(*first) < LOCK_WINDOW || until.is_some_and(|u| now < u)
+            });
+            *pruned = Some(now);
+        }
+        if map.len() > 10_000 && !map.contains_key(&Self::key(ip)) {
             return false;
         }
         let e = map.entry(Self::key(ip)).or_insert((0, now, None));
@@ -257,7 +298,7 @@ impl Throttle {
 
     #[cfg(test)]
     pub fn clear(&self, ip: IpAddr) {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(&Self::key(ip));
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).0.remove(&Self::key(ip));
     }
 }
 
@@ -270,6 +311,27 @@ pub struct Listener {
     pub error: String,
     pub since: i64,
     pub allow_peers: Vec<String>,
+    /// `--ai-listen` is a wildcard address (`0.0.0.0`, `[::]`).
+    pub wildcard: bool,
+}
+
+impl Listener {
+    /// `none`: every peer that reaches the port may try to authenticate;
+    /// `ranges`: only `allow_peers`.
+    pub fn source_restriction(&self) -> &'static str {
+        if self.allow_peers.is_empty() {
+            "none"
+        } else {
+            "ranges"
+        }
+    }
+
+    /// Whether custom.12 would have refused to start this listener: a
+    /// wildcard without `--ai-allow-peer`. Credentials issued before
+    /// custom.13 are not served on it until confirmed ([`legacy_admits`]).
+    pub fn wider_than_custom12(&self) -> bool {
+        !self.configured.is_empty() && self.wildcard && self.allow_peers.is_empty()
+    }
 }
 
 pub struct AiState {
@@ -280,6 +342,13 @@ pub struct AiState {
     pub listener: Mutex<Listener>,
     /// Connections closed at accept for an outside peer.
     pub refused_peers: AtomicU64,
+    /// Connections closed at accept because [`serve::MAX_CONNECTIONS`] were
+    /// open.
+    pub refused_full: AtomicU64,
+    /// Connections open now.
+    pub open: AtomicUsize,
+    /// `ai_config`, see [`config`].
+    pub config: RwLock<Config>,
     pub limits: Limits,
     pub throttle: Throttle,
     pub in_flight: tokio::sync::Semaphore,
@@ -296,6 +365,9 @@ impl Default for AiState {
             enabled: AtomicBool::new(false),
             listener: Mutex::default(),
             refused_peers: AtomicU64::new(0),
+            refused_full: AtomicU64::new(0),
+            open: AtomicUsize::new(0),
+            config: RwLock::default(),
             limits: Limits::default(),
             throttle: Throttle::default(),
             in_flight: tokio::sync::Semaphore::new(IN_FLIGHT),
@@ -309,6 +381,7 @@ impl Default for AiState {
 /// At startup, before anything serves: the state check (which may void every
 /// credential), the switch and the counters. Never fatal.
 pub fn startup(app: &App, invalidate_all: bool) {
+    reload_config(app);
     grant::startup(app, invalidate_all);
     app.ai.enabled.store(config(app).enabled, Ordering::SeqCst);
     audit::load_stats(app);
@@ -327,46 +400,32 @@ pub async fn flush_loop(app: Shared) {
 
 /// Binds `addr` and serves the AI router on it, retrying every minute after a
 /// failed bind. Never returns an error: the main listener and monitoring do
-/// not depend on it.
+/// not depend on it. Any address is accepted, a wildcard included, with or
+/// without `--ai-allow-peer`: who can reach the port is the operator's
+/// decision, and the effective state is logged and shown on 外部接入.
 pub async fn run_listener(app: Shared, addr: SocketAddr, peers: Vec<Cidr>) {
     {
         let mut l = app.ai.listener.lock().unwrap_or_else(|e| e.into_inner());
         l.configured = addr.to_string();
         l.allow_peers = peers.iter().map(ToString::to_string).collect();
+        l.wildcard = addr.ip().is_unspecified();
     }
-    // Fail closed: a wildcard listener must name its peers, so a host
-    // firewall that failed to load still leaves every outside connection
-    // closed without an answer. The hub itself keeps running.
-    if addr.ip().is_unspecified() && peers.is_empty() {
-        warn!(
-            "the AI listener {addr} is not started: a wildcard address needs --ai-allow-peer (e.g. the NetBird \
-             range 100.64.0.0/10, or the peers' own addresses). Monitoring is unaffected"
-        );
-        let mut l = app.ai.listener.lock().unwrap_or_else(|e| e.into_inner());
-        l.bound = false;
-        l.error = "通配监听地址必须配合 --ai-allow-peer（例如 100.64.0.0/10），AI 监听未启动".into();
-        l.since = chrono::Utc::now().timestamp();
-        return;
-    }
+    let restriction = if peers.is_empty() {
+        "none: any network that reaches this port can attempt authentication".to_owned()
+    } else {
+        format!("TCP peers in {}", peers.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
+    };
     loop {
         match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => {
-                info!("AI listener on {addr} (external access: custom/AI.md)");
+                info!("AI listener on {addr}; source restriction: {restriction} (external access: custom/AI.md)");
                 {
                     let mut l = app.ai.listener.lock().unwrap_or_else(|e| e.into_inner());
                     l.bound = true;
                     l.error.clear();
                     l.since = chrono::Utc::now().timestamp();
                 }
-                let held = app.clone();
-                let admit: crate::Admit = std::sync::Arc::new(move |peer: &SocketAddr| {
-                    let ok = peers.is_empty() || peers.iter().any(|c| c.contains(peer.ip()));
-                    if !ok {
-                        held.ai.refused_peers.fetch_add(1, Ordering::Relaxed);
-                    }
-                    ok
-                });
-                crate::serve_admitted(listener, router(app.clone()), Some(admit)).await;
+                serve::serve(app.clone(), listener, router(app.clone()), peers).await;
                 audit::flush(&app);
                 return;
             }
@@ -405,9 +464,13 @@ pub fn router(app: Shared) -> Router {
         .route("/openapi.json", get(rest::openapi))
         // GET only: no body is read, and none may be sent.
         .route_layer(tower_http::limit::RequestBodyLimitLayer::new(BODY_MAX))
-        // `rmcp` enforces the same ceiling while streaming the body, with a
-        // 413, whether or not a Content-Length was sent.
-        .route_service("/mcp", mcp::service(app.clone()))
+        // The body is read whole first ([`whole_body`]), after
+        // authentication and inside the request timeout; `rmcp` keeps its own
+        // ceiling too.
+        .route_service(
+            "/mcp",
+            tower::Layer::layer(&middleware::from_fn(whole_body), mcp::service(app.clone())),
+        )
         .route_layer(middleware::from_fn_with_state(app.clone(), gate))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(app.clone(), outer))
@@ -515,20 +578,36 @@ fn peer(req: &Request) -> IpAddr {
         .map_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), |c| canonical(c.0.ip()))
 }
 
-/// The reach of a request: `public` when its TCP peer is one of the public
-/// route's proxies, `private` otherwise.
-pub fn reach_of(ip: IpAddr, cfg: &Config) -> &'static str {
-    if cfg.public_peers.iter().filter_map(|c| Cidr::parse(c)).any(|c| c.contains(ip)) {
-        "public"
-    } else {
-        "private"
+/// custom.12's network rule, applied only to a credential issued before
+/// custom.13 and not yet confirmed. custom.12 served it only:
+/// - on a listener it would start: not a wildcard without
+///   `--ai-allow-peer` (that one refused to start), and
+/// - when the request's reach was one the credential held: `public` from a
+///   `public_peers` address (never settable, so in practice never), else
+///   `private`.
+///
+/// Anything else would widen what the credential could reach, which needs
+/// the administrator's confirmation (外部接入 → 确认) or a new credential.
+pub fn legacy_admits(ip: IpAddr, cfg: &Config, listener: &Listener, reach: &[String]) -> bool {
+    if listener.wider_than_custom12() {
+        return false;
     }
+    let public = cfg.public_peers.iter().filter_map(|c| Cidr::parse(c)).any(|c| c.contains(ip));
+    let wanted = if public { "public" } else { "private" };
+    reach.iter().any(|r| r == wanted)
 }
 
+/// The token in `Authorization: Bearer <token>`. A bare `mai_…` value with
+/// no scheme is accepted too: xAI's remote MCP `authorization` field sets
+/// the header to a value it is given, without saying whether it adds the
+/// scheme (custom/AI.md, "Grok 与 xAI"). Nothing else is: no other scheme,
+/// no cookie, no query parameter, no other header.
 fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = v.split_once(' ')?;
-    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    match v.split_once(' ') {
+        Some((scheme, token)) => scheme.eq_ignore_ascii_case("bearer").then(|| token.trim()),
+        None => v.starts_with(grant::TOKEN_PREFIX).then_some(v),
+    }
 }
 
 fn log_refusal(app: &App, req: &Request, status: StatusCode, reason: &str) {
@@ -584,8 +663,8 @@ fn too_many(retry: u64) -> Response {
     r
 }
 
-/// Authentication, reach, protocol, rate limits, the in-flight ceiling and
-/// the timeout; then the access log.
+/// Authentication, the legacy network boundary, protocol, rate limits, the
+/// in-flight ceiling and the timeout; then the access log.
 async fn gate(State(app): State<Shared>, mut req: Request, next: Next) -> Response {
     let started = Instant::now();
     let ip = peer(&req);
@@ -656,14 +735,20 @@ async fn gate(State(app): State<Shared>, mut req: Request, next: Next) -> Respon
     };
     event.cred = grant.cred.clone();
     event.name = grant.name.clone();
-    let reach = reach_of(ip, &cfg);
-    if !grant.reach.iter().any(|r| r == reach) {
-        return finish(
-            &app,
-            event,
-            error(StatusCode::FORBIDDEN, "forbidden", "this credential is not allowed on this route"),
-            "reach",
-        );
+    if let Some(reach) = &grant.legacy_reach {
+        let listener = app.ai.listener.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !legacy_admits(ip, &cfg, &listener, reach) {
+            return finish(
+                &app,
+                event,
+                error(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "this credential was issued under the earlier network model; an administrator must confirm it",
+                ),
+                "legacy_network",
+            );
+        }
     }
     if !grant.protocols.iter().any(|p| p == proto) {
         return finish(
@@ -714,6 +799,23 @@ async fn gate(State(app): State<Shared>, mut req: Request, next: Next) -> Respon
         "error".into()
     };
     finish(&app, event, resp, &reason)
+}
+
+/// Reads an MCP request body whole, at most [`BODY_MAX`], before the SDK
+/// sees it: 413 past the limit, 400 when the client stops sending or the
+/// framing is broken (a client fault, never a 500, and no SDK error text in
+/// the answer). Runs inside [`gate`], so only an authenticated request has
+/// its body read, and within its `TIMEOUT`.
+async fn whole_body(req: Request, next: Next) -> Response {
+    use http_body_util::{BodyExt, LengthLimitError, Limited};
+    let (parts, body) = req.into_parts();
+    match Limited::new(body, BODY_MAX).collect().await {
+        Ok(c) => next.run(Request::from_parts(parts, Body::from(c.to_bytes()))).await,
+        Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
+            error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the request body is too large")
+        }
+        Err(_) => error(StatusCode::BAD_REQUEST, "bad_request", "the request body could not be read"),
+    }
 }
 
 /// A JSON reply under a size ceiling: above it, `too_large` asks for a
