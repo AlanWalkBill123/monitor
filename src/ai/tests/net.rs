@@ -329,6 +329,7 @@ async fn malformed_http_never_panics_and_the_listener_survives() {
     }
     assert_eq!(internal, 0);
     no_panics();
+    eprintln!("malformed HTTP: {} connections, no 500, no panic", cases.len());
     let ok = raw(port, &valid).await;
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
 }

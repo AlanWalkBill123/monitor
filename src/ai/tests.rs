@@ -1522,6 +1522,7 @@ async fn random_inputs_never_panic_or_fail_internally() {
         }
     }
     assert!(served > 300, "the generator reaches the handlers: {served}");
+    eprintln!("random inputs: {iters} cases, {served} served (200), no 500, no panic");
 }
 
 /// The restored database is recognised by its birth time even when the
