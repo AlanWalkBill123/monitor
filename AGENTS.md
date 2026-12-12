@@ -148,22 +148,28 @@ Only these features exist on top of upstream:
 
 10. **External access (`外部接入`, `/admin/integrations`, Phase 12).** Read-only
     access for AI assistants and scripts on a second, optional listener
-    (`--ai-listen`, off by default, `src/ai/`):
+    (`--ai-listen`, off by default, any address, `src/ai/`):
     - its own minimal router: REST `/api/ai/v1/` (GET only), `/openapi.json`,
       MCP `/mcp` (`rmcp`); nothing of the main router is mounted there;
     - one grant-first query layer: nodes intersected before every aggregate,
       fields by scope, finance/addresses/notes opt-in, missing is `null`
       with a reason, no stored report text;
-    - static `mai_` credentials (hash only), `--ai-allow-peer` on the TCP
-      peer, limits, an access log, deduplicated and rate-limited security
+    - static `mai_` credentials (hash only) defined by protocols, nodes,
+      scopes, expiry and rate, never by network position; credentials from
+      before custom.13 keep custom.12's boundary until confirmed;
+    - its own runtime and accept loop (`src/ai/serve.rs`): connection caps,
+      head/body/time limits, lower thread priority; an optional
+      `--ai-allow-peer` on the TCP peer; forwarded headers never read;
+    - limits, an access log, deduplicated and rate-limited security
       notices; every restore voids every credential (`monitor-ai.state`,
       excluded from backups);
     - setting rows `ai_config`, `ai_state`, `ai:cred:`, `ai:audit:`,
       `ai:stats`; admin API `/api/ai-admin/*` on the main router only.
 
-    Private (NetBird) only in custom.12; the public route and OAuth are
-    custom.13. Design, operations and the Docker firewall rule:
-    `custom/AI.md`, `custom/ai-firewall/`.
+    Network exposure (firewalls, VPNs, proxies, TLS) is the operator's: the
+    hub assumes none and configures none. OAuth is custom.14. Design,
+    deployment scenarios and the exposure review: `custom/AI.md`; optional
+    examples (firewall rule, nginx, Caddy): `custom/examples/`.
 
 Do not add unrelated features, refactors, dependency upgrades, or architecture
 changes.

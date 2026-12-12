@@ -351,8 +351,8 @@ settings.
   - **Nothing new is reachable**: without `--ai-listen` there is no AI port,
     and the integration is switched off until 外部接入 → 启用. The 外部接入
     page appears in the panel.
-  - Turning AI access on is a separate, deliberate procedure, host firewall
-    first: `custom/AI.md`, "生产环境部署".
+  - Turning AI access on is a separate, deliberate procedure: `custom/AI.md`,
+    "部署方式".
   - From now on, back up the volume with `--exclude ./monitor-ai.state`, and
     restore with `rm -f /data/monitor-ai.state` (§1 and §4 above). A
     whole-machine snapshot rollback needs 全部作废 afterwards
@@ -362,6 +362,24 @@ settings.
 - **Rolling back from custom.12 to custom.11:** change the image in place,
   after removing any `--ai-*` options and the 28082 port line (custom.11
   refuses unknown options). Nodes are unaffected; the `ai*` rows stay inert.
+
+- `v1.6.0-custom.12` → `v1.6.0-custom.13` (外部接入 without network
+  assumptions, the public-exposure review) is a drop-in image change, with
+  the same schema (15), the same options and the same pinned agents:
+  - Without `--ai-listen` nothing changes.
+  - With it, a wildcard address no longer needs `--ai-allow-peer` (it stays
+    available as an option). Credentials issued by custom.12 keep custom.12's
+    boundary until confirmed on 外部接入 (`custom/AI.md`, "从 custom.12
+    升级"): with your current flags unchanged they keep working.
+  - The firewall example moved to `custom/examples/ai-firewall/` and now
+    needs `AI_IFACE` set explicitly. Copies already installed on a host are
+    not affected by the move.
+  - No new `setting` row; credentials gain a `model` field that custom.12
+    ignores.
+- **Rolling back from custom.13 to custom.12:** change the image in place.
+  custom.12 needs `--ai-allow-peer` on a wildcard `--ai-listen` (without it,
+  only its AI listener stays off). Credentials issued or confirmed by
+  custom.13 keep working on custom.12.
 
 ## Image visibility (first release only)
 
