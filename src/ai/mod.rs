@@ -334,11 +334,19 @@ pub async fn run_listener(app: Shared, addr: SocketAddr, peers: Vec<Cidr>) {
         l.configured = addr.to_string();
         l.allow_peers = peers.iter().map(ToString::to_string).collect();
     }
+    // Fail closed: a wildcard listener must name its peers, so a host
+    // firewall that failed to load still leaves every outside connection
+    // closed without an answer. The hub itself keeps running.
     if addr.ip().is_unspecified() && peers.is_empty() {
         warn!(
-            "the AI listener {addr} is a wildcard without --ai-allow-peer: any address that reaches the port \
-             reaches the AI API (still behind tokens). Name the NetBird range, e.g. --ai-allow-peer 100.64.0.0/10"
+            "the AI listener {addr} is not started: a wildcard address needs --ai-allow-peer (e.g. the NetBird \
+             range 100.64.0.0/10, or the peers' own addresses). Monitoring is unaffected"
         );
+        let mut l = app.ai.listener.lock().unwrap_or_else(|e| e.into_inner());
+        l.bound = false;
+        l.error = "通配监听地址必须配合 --ai-allow-peer（例如 100.64.0.0/10），AI 监听未启动".into();
+        l.since = chrono::Utc::now().timestamp();
+        return;
     }
     loop {
         match tokio::net::TcpListener::bind(addr).await {

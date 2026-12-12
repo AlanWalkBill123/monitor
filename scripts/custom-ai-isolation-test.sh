@@ -17,10 +17,10 @@
 #
 #   custom-ai-isolation-test.sh setup BACKEND        iptables | nftables
 #   custom-ai-isolation-test.sh net up|down|wt0-down|wt0-up
-#   custom-ai-isolation-test.sh hub IMAGE [ALLOW|none] [PUBLISH]
-#   custom-ai-isolation-test.sh fw apply|remove MODE  nft | docker-user
+#   custom-ai-isolation-test.sh hub IMAGE [CIDR|none|any] [PUBLISH]
+#   custom-ai-isolation-test.sh fw apply|verify|remove MODE  nft | docker-user
 #   custom-ai-isolation-test.sh token                 admin login, a credential, enable
-#   custom-ai-isolation-test.sh check LABEL STATE     STATE: isolated | wt0-down | hub-layer | open
+#   custom-ai-isolation-test.sh check LABEL STATE     STATE: isolated | wt0-down | hub-layer | open | refused-start
 #   custom-ai-isolation-test.sh peer-audit            the peer address the hub logged
 set -euo pipefail
 
@@ -119,8 +119,14 @@ hub() {
 	local image=$1 allow=${2:-100.64.0.0/10} publish=${3:-0.0.0.0:$AI:$AI}
 	docker rm -f $NAME >/dev/null 2>&1 || true
 	docker volume create monitor-ai-test-data >/dev/null
+	# none: no --ai-allow-peer at all (the listener must then refuse to
+	# start); any: every peer admitted, for the control only.
 	local extra=()
-	[ "$allow" != none ] && extra=(--ai-allow-peer "$allow")
+	case $allow in
+	none) ;;
+	any) extra=(--ai-allow-peer 0.0.0.0/0 --ai-allow-peer ::/0) ;;
+	*) extra=(--ai-allow-peer "$allow") ;;
+	esac
 	docker run -d --name $NAME --restart unless-stopped \
 		-v monitor-ai-test-data:/data -p 0.0.0.0:$MAIN:28080 -p "$publish" \
 		"$image" --ai-listen 0.0.0.0:$AI "${extra[@]}" >/dev/null
@@ -205,6 +211,13 @@ check() {
 		probe "$label" "outside IPv6 :$AI (NetBird down)" $OUT_NS "http://[$HOST_PUB6]:$AI/api/ai/v1/" "$none" "$tok"
 		probe "$label" "outside IPv4 main :$MAIN (monitoring up)" $OUT_NS "http://$HOST_PUB4:$MAIN/api/me" 200
 		;;
+	refused-start)
+		# No --ai-allow-peer on a wildcard: the hub does not open the AI
+		# listener at all; monitoring answers.
+		probe "$label" "peer via wt0 (no listener)" $PEER_NS "http://$HOST_WT:$AI/api/ai/v1/" "$none" "$tok"
+		probe "$label" "outside IPv4 :$AI (no listener)" $OUT_NS "http://$HOST_PUB4:$AI/api/ai/v1/" "$none" "$tok"
+		probe "$label" "outside IPv4 main :$MAIN (monitoring up)" $OUT_NS "http://$HOST_PUB4:$MAIN/api/me" 200
+		;;
 	hub-layer)
 		# No firewall rule: the hub's --ai-allow-peer alone. A connection is
 		# accepted by the kernel and closed by the hub without an answer.
@@ -226,7 +239,7 @@ peer_audit() {
 }
 
 fw() {
-	sudo AI_FW_MODE="$2" "$HERE/custom/ai-firewall/monitor-ai-firewall.sh" "$1" | tee -a "$W/results.txt" >&2
+	sudo AI_FW_MODE="$2" "$HERE/custom/ai-firewall/monitor-ai-firewall.sh" "$1" 2>&1 | tee -a "$W/results.txt" >&2
 }
 
 cmd=$1

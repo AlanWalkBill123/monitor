@@ -133,7 +133,35 @@ does not revive them; each credential must be reissued.
 | Volume restore, current procedure (`DEPLOYMENT.md`) | The state file is excluded from the tar and deleted on restore, so at startup "state file missing" voids them. |
 | A volume tar from the older procedure (state file inside), restored the old way | The restored database is a new file. The state file records the database file's birth time (and inode), which a newly extracted file cannot carry over, so they are voided. The inode alone is not enough: CI saw a filesystem give the new file the deleted one's inode number. |
 | A database file copied back by hand | Its epoch is behind the state file's (the epoch rises with every credential change), so they are voided. A copy taken after the last change, with the state file left untouched, is not detectable: use 全部作废. |
-| **Whole-disk or VM snapshot rollback** | **Not detectable**: the database and the state file roll back together. Use 全部作废 (外部接入) or start once with `--ai-invalidate-all`. |
+| **Whole-disk or VM snapshot rollback** | **Not detectable** by the hub: the database and the state file roll back together. Follow the procedure below. |
+
+### After a whole-machine (VM or disk snapshot) rollback
+
+A snapshot brings back everything as it was when it was taken, including:
+- every credential that was valid then, even if it has been revoked since;
+- the switch, so if the integration was enabled at that moment it is enabled
+  again at boot.
+
+The hub cannot tell this from a normal restart. Until you act, those
+credentials work again over the private NetBird route; a public route does
+not exist in custom.12. Required procedure, as soon as the restored machine is
+up:
+
+1. Open 外部接入 and click **全部作废**. This voids every credential and
+   switches the integration off in one step.
+   - Without the panel, add `--ai-invalidate-all` to the compose `command:`
+     and run `docker compose up -d monitor`.
+   - Remove the flag again afterwards: it voids everything on every start.
+2. On each assistant, replace the token with a newly issued one (外部接入 →
+   新建凭据). Delete the void ones.
+3. Re-enable with 启用 only after step 2.
+4. Check 访问日志 for any use between the boot and step 1. Requests made with
+   a voided credential are recorded with their source address.
+
+The same procedure applies to any restore the table above marks as not
+detectable: a hand copy of a database taken after the last credential
+change, or a restore on a filesystem without birth times that kept the state
+file.
 
 How the detection works:
 
@@ -151,76 +179,236 @@ How the detection works:
 - If the file cannot be read or written, every credential is refused and
   外部接入 says why. Monitoring continues.
 
-## Deployment: NetBird and Docker (Docker 与防火墙)
+## Production setup (生产环境部署)
 
-**Flags:**
+### Layers
 
+| Layer | What it does | If it fails |
+|---|---|---|
+| 1. Host firewall (`custom/ai-firewall/`) | Drops new connections to the AI port unless they arrive on `wt0`, IPv4 and IPv6. It is loaded before Docker at boot and re-checked every 5 minutes. | The unit or the check fails visibly (`systemctl --failed`, the journal). Layer 2 still holds. |
+| 2. The hub's peer check (`--ai-allow-peer`) | Closes every connection whose **TCP peer** is outside the listed ranges before reading a byte, so the peer gets no HTTP answer. **Mandatory**: a wildcard `--ai-listen` without it does not start the AI listener at all (monitoring runs, 外部接入 shows why). | — |
+| 3. NetBird access control | Decides which peers can reach the hub's port 28082 at all. | Layer 2 still lists the allowed peer addresses. |
+| 4. Credentials | A bearer token per assistant, with its nodes, scopes, expiry and rate. The integration is **off** until switched on in 外部接入. | — |
+
+### Before you start
+
+- Upgrade to the custom.12 image **without** any `--ai-*` flag first (a
+  drop-in image change, `custom/DEPLOYMENT.md`). Check monitoring as usual.
+  Nothing about AI exists yet.
+- You need root on the hub host and a second machine **outside** NetBird
+  (another server, or a phone hotspot), to test from the public Internet.
+
+### Step 1 — Record the host (read-only)
+
+```sh
+docker info 2>/dev/null | grep -iE 'firewall backend|server version'
+iptables -V; nft --version
+ip -4 addr show wt0          # the hub's NetBird address, 100.x.y.z
+docker ps --format '{{.Names}}  {{.Ports}}'
+ss -ltn 'sport = :28082'     # must list nothing
 ```
---ai-listen 0.0.0.0:28082        # absent: no AI listener (default)
---ai-allow-peer 100.64.0.0/10    # repeatable; TCP peers admitted, others closed before any answer
---ai-invalidate-all              # voids every AI credential at startup
+
+Keep this output: it is what the rollback returns to.
+
+### Step 2 — Install and verify the host firewall, before publishing anything
+
+From a checkout of the release tag (`custom-v1.6.0.12`):
+
+```sh
+sudo install -m 0755 custom/ai-firewall/monitor-ai-firewall.sh /usr/local/sbin/
+sudo install -m 0644 custom/ai-firewall/monitor-ai-firewall.service \
+  custom/ai-firewall/monitor-ai-firewall-check.service \
+  custom/ai-firewall/monitor-ai-firewall-check.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now monitor-ai-firewall monitor-ai-firewall-check.timer
+sudo /usr/local/sbin/monitor-ai-firewall.sh verify     # must print OK
+sudo /usr/local/sbin/monitor-ai-firewall.sh status
+systemctl --failed                                     # must not list monitor-ai-*
 ```
 
-- A failed AI bind is logged, shown on 外部接入 (监听失败), and retried every
-  minute. The main listener and monitoring are never affected.
-- The hub logs a warning when the AI address is a wildcard without
-  `--ai-allow-peer`.
+- If NetBird's interface is not `wt0`, set `AI_IFACE=` in both `.service`
+  files before `daemon-reload`.
+- `nft` mode is chosen automatically where `nft` exists. That is the case on
+  Ubuntu 20.04 and later and Debian 11 and later.
+- **If `verify` does not print OK, stop here.** Do not add the port to
+  Compose. `status` shows which part is missing.
+- Docker's **nftables** backend (`"firewall-backend": "nftables"` in
+  `daemon.json`) does not enable forwarding itself. The host must set
+  `net.ipv4.ip_forward=1` and, with IPv6 on, `net.ipv6.conf.all.forwarding=1`,
+  or Docker does not start. The iptables backend sets these itself. The rule
+  works the same on both backends.
 
-**Docker:** see `custom/ai-firewall/docker-compose.ai.example.yml`.
+### Step 3 — Restrict NetBird peers
 
-- **Publish explicitly on `0.0.0.0:28082`.** That is IPv4 only, so Docker
-  creates no IPv6 publication.
-- **Docker's nftables backend** (`"firewall-backend": "nftables"`) does not
-  enable forwarding itself: the host must set `net.ipv4.ip_forward=1` and,
-  with IPv6 on, `net.ipv6.conf.all.forwarding=1`, or Docker does not start.
-  The rule below works the same on both backends.
-- **Do not publish on the NetBird address.** With NetBird down at boot,
-  Docker cannot bind it and the whole container, monitoring included, would
-  not start.
-- Docker's DNAT bypasses UFW and `INPUT`, so a firewall rule must act on the
-  forward path. `custom/ai-firewall/monitor-ai-firewall.sh` drops every new
-  connection whose *original* destination port is 28082 unless it arrived on
-  `wt0`.
-  - **nft mode** (preferred, any Docker backend) uses its own `inet monitor_ai`
-    table. The systemd unit `monitor-ai-firewall.service` loads it **before**
-    `docker.service`, so no boot window exists.
-  - **docker-user mode** (iptables backends without `nft`) adds a
-    `DOCKER-USER` rule for IPv4 and IPv6.
-- `--ai-allow-peer` checks the **TCP peer** address inside the container.
-  - With Docker's DNAT this is the real client: the NetBird peer.
-  - Through `docker-proxy` (for example a connection to the host's loopback)
-    the peer is the bridge gateway. That address is not in the NetBird range,
-    so the connection is closed (fail-closed). Do **not** add Docker's bridge
-    range to the allow-list.
+- **The hub's own list.** In `--ai-allow-peer`, name the NetBird addresses of
+  the machines that will run assistants, one `/32` each (`netbird status`
+  shows a peer's address). That is better than the whole `100.64.0.0/10`.
+- **NetBird access control (dashboard → Access Control):**
+  - put those machines in a group, for example `monitor-ai-clients`;
+  - add a policy from that group to the hub's peer: protocol TCP, port 28082;
+  - if the default policy (all peers to all peers, all ports) is still on,
+    any peer can reach 28082. Layer 2 then refuses peers that are not listed.
+- **Never** add Docker's bridge range (172.16.0.0/12 and similar) to
+  `--ai-allow-peer`. Traffic that went through `docker-proxy` carries the
+  bridge gateway as its peer, so it would then be admitted.
 
-**Applying it on a host (the owner, after reviewing):**
+### Step 4 — Docker Compose
 
-1. Run `monitor-ai-firewall.sh status` and record the backend and the current
-   `28081` publication.
-2. Install the script to `/usr/local/sbin/` and the unit to
-   `/etc/systemd/system/`, then run
-   `systemctl enable --now monitor-ai-firewall`.
-3. Add the compose lines.
-4. From a NetBird peer, `curl -H "Authorization: Bearer …" http://<hub-netbird-ip>:28082/api/ai/v1/`
-   should answer `200`.
-5. From outside, IPv4 and IPv6 to the public address on port 28082 should get
-   **no answer**.
+Add to the existing `monitor` service. Keep your image line (now
+`:v1.6.0-custom.12`), your volume, your environment, your existing ports and
+any existing `command:` entries:
 
-`scripts/custom-ai-isolation-test.sh` and the `custom-ai-isolation` workflow
-run these checks on disposable hosts:
+```yaml
+services:
+  monitor:
+    image: ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.12
+    # restart:, volumes:, environment: unchanged
+    command:
+      # existing entries (e.g. --site …) stay here, then:
+      - --ai-listen
+      - 0.0.0.0:28082
+      - --ai-allow-peer
+      - 100.64.12.34/32        # a client's NetBird address; repeat the pair per client
+    ports:
+      - "28081:28080"          # your existing publication, unchanged
+      - "0.0.0.0:28082:28082"  # explicit IPv4: Docker creates no IPv6 publication
+```
 
+```sh
+docker compose up -d monitor
+docker compose logs --tail=20 monitor | grep -i 'AI listener'   # "AI listener on 0.0.0.0:28082"
+```
+
+- **Not the NetBird address in `ports:`.** With NetBird down at boot, Docker
+  could not bind it, and the whole container, monitoring included, would not
+  start.
+- The integration is still **switched off**: every AI request gets 503 until
+  step 6.
+
+### Step 5 — Verify, before switching it on
+
+From the **outside** machine (not a NetBird peer), replace the addresses with
+the hub's public ones:
+
+```sh
+curl -sv --max-time 5 http://<public-ipv4>:28082/api/ai/v1/        # must time out
+curl -sv --max-time 5 -g 'http://[<public-ipv6>]:28082/api/ai/v1/' # must time out or be refused
+curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 http://<public-ipv4>:28081/   # your main port: as before
+```
+
+**Any HTTP status on 28082 from outside is a failure.** Run 紧急停用 or remove
+the port line, then check step 2.
+
+From an **allowed NetBird peer**:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' http://<hub-netbird-ip>:28082/api/ai/v1/   # 503: reachable, switched off
+```
+
+On the hub host:
+
+```sh
+sudo nft list table inet monitor_ai    # the drop counters rose with the outside attempts
+```
+
+### Step 6 — Switch on and connect
+
+1. In 外部接入, click 新建凭据 for each assistant, then 启用.
+2. From the peer:
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' http://<hub-netbird-ip>:28082/api/ai/v1/   # 401
+   curl -s -H "Authorization: Bearer $MONITOR_AI_TOKEN" http://<hub-netbird-ip>:28082/api/ai/v1/   # 200
+   ```
+3. Connect the assistant with the recipe in 连接说明. The token goes in an
+   environment variable, never on a command line.
+4. Optionally, `docker compose restart monitor` and repeat the outside checks.
+
+### Failure modes
+
+| Event | Result |
+|---|---|
+| The firewall unit fails at boot, or the rule is flushed | `systemctl --failed` lists it; the check timer re-applies the rule within 5 minutes. Meanwhile layer 2 closes outside connections without an answer. |
+| `--ai-allow-peer` forgotten | The AI listener does not start; 外部接入 shows 监听失败 and the reason; monitoring is unaffected. |
+| NetBird down, or `wt0` gone | The AI port is unreachable; monitoring is unaffected; nothing has to be reloaded when NetBird returns. |
+| The AI port is taken by another process | 外部接入 shows 监听失败; the hub retries every minute; monitoring is unaffected. |
+| A credential leaks | Revoke it in 外部接入; the next request with it fails. |
+| Something is wrong and you are not sure what | 紧急停用: every AI request gets 503 at once. |
+
+All of these were tested on disposable runners and a KVM guest by the
+`custom-ai-isolation` workflow, using `scripts/custom-ai-isolation-test.sh`:
 - IPv4 and IPv6, with spoofed `X-Forwarded-For` and `X-Real-IP`;
+- both Docker firewall backends, and both rule modes;
 - `docker restart` and `systemctl restart docker`;
 - NetBird down, including the hub started without it;
-- real reboots in a KVM guest;
-- both Docker firewall backends, and both modes.
+- a flushed rule (`verify` fails, `apply` restores it);
+- the listener refusing a wildcard without `--ai-allow-peer`;
+- real reboots.
 
-## Rollback to custom.11
+NetBird itself was simulated by a veth named `wt0`.
 
-1. Remove `--ai-listen`, `--ai-allow-peer` and `--ai-invalidate-all` (and
-   the 28082 port line) first. Older hubs refuse unknown options.
-2. The `ai*` setting rows stay inert.
-3. Optionally, 外部接入 → 设置 → 删除全部接入数据 removes them.
+### Rollback
+
+- **AI only (keep custom.12):**
+  1. 外部接入 → 紧急停用 (immediate).
+  2. Remove the `--ai-*` entries and the `28082` port line, then
+     `docker compose up -d monitor`.
+  3. Then the firewall:
+     `sudo systemctl disable --now monitor-ai-firewall-check.timer monitor-ai-firewall`
+     (stopping it removes the rule), delete the four installed files, and run
+     `systemctl daemon-reload`.
+  4. Optionally, 外部接入 → 设置 → 删除全部接入数据.
+- **To custom.11:**
+  1. Do the above first. custom.11 refuses the `--ai-*` options and would
+     not start with them.
+  2. Then follow `custom/DEPLOYMENT.md`.
+  3. The `ai*` setting rows stay inert.
+
+## Measured cost (custom.12, musl release builds, loopback)
+
+The benchmark used the throwaway fixtures, 60 s per phase, with the AI limits
+at their maximum (3,000/min globally, ten times the default) and ten clients.
+The main listener was probed every 100 ms with a read and a write through the
+writer connection, and five daily inspection reports were built.
+
+| | 6 nodes | 500 nodes |
+|---|---|---|
+| Idle RSS, custom.11 → custom.12 | 8.1 → 9.8 MiB | 16.0 → 17.7 MiB |
+| Inspection daily build, custom.11 / custom.12 under AI load within the limits | 16 / 16 ms | 1.37 / 1.49 s (+9 %) |
+| Main listener p99, custom.11 / within the limits | 2.7 / 3.9 ms | 16 / 26 ms |
+| AI answers within the limits | 57 /s | 44 /s (the hub at about 1.2 cores) |
+| Peak RSS under load | 12 MiB | 29 MiB |
+| **Clients flooding past 429**: inspection, main p99 | 39 ms, 15 ms | **4.6 s (3.4×), 53 ms** |
+
+Binary: amd64 +1.65 MiB (rmcp about +1.10 MiB of it), arm64 +1.26 MiB.
+
+## Remaining risks before any public exposure (custom.13)
+
+- **Rejected requests cost CPU.** Refusals are cheap, but a client that
+  ignores 429 at about 2,000 requests/s slowed the 500-node inspection build
+  3.4× in the benchmark.
+  - Privately this needs a NetBird peer and a valid token or address.
+  - A public route needs limits in front of the hub as well: the NetBird
+    proxy's IP allow-list (for example the assistant vendor's egress
+    addresses), CrowdSec, or geo rules; a lower global limit; and possibly a
+    separate process (below).
+- **`panic = "abort"`.** The AI listener shares the hub's process: a panic in
+  AI code, or in `rmcp`'s request parsing, would stop monitoring with it.
+  - Evidence so far:
+    - no `unwrap`, `expect` or `panic!` in `src/ai/`;
+    - 1,500 seeded random inputs gave no 500 and no panic;
+    - the malformed-request suite;
+    - the load runs.
+  - Not covered: `rmcp`'s internals beyond what the HTTP fuzzing reaches, and
+    production logs, which do not exist yet.
+  - Gate G-P reviews this before custom.13. The options are to accept,
+    `panic = "unwind"` with `catch_unwind`, or a separate AI process.
+- **Shared addresses.** Behind a public proxy every client shares its
+  address. The unknown-token lockout never blocks a valid credential, but
+  per-address accounting becomes coarse.
+- **Snapshot rollbacks** revive old credentials until 全部作废 (above).
+- **Prompt injection.** Node names, notes and service text are user-entered
+  and reach the assistant as data. No tool can act, so the worst case is a
+  misleading answer.
 
 ## Isolation limits (gate G-P before custom.13)
 

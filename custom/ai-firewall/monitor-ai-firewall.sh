@@ -1,28 +1,34 @@
 #!/bin/sh
 # Enhanced fork (Phase 12): keeps the Docker-published AI port reachable only
-# through the NetBird interface (custom/AI.md, "Docker 与防火墙").
+# through the NetBird interface (custom/AI.md, "生产环境部署").
 #
-#   monitor-ai-firewall.sh apply|remove|status
+#   monitor-ai-firewall.sh apply|verify|remove|status
 #   environment: AI_PORT (default 28082), AI_IFACE (default wt0),
 #                AI_FW_MODE (auto | nft | docker-user; default auto)
 #
 # Docker publishes ports by DNAT in its own chains, before UFW or the INPUT
 # chain see the packet, so neither can close a published port. This drops,
 # in the forward path, every NEW connection whose ORIGINAL destination port is
-# AI_PORT unless it arrived on AI_IFACE. "Original" matters: it is the port
-# the client dialled, before Docker rewrote it.
+# AI_PORT unless it arrived on AI_IFACE. "Original" is the port the client
+# dialled, before Docker rewrote it. TCP and UDP, IPv4 and IPv6.
 #
 # Two mechanisms, one rule:
 #  - nft (preferred, any Docker firewall backend): a table of its own,
 #    `inet monitor_ai`, hooked at forward priority filter - 1. Docker never
-#    touches it, so it can be loaded BEFORE docker.service at boot and no
-#    restart of Docker removes it.
-#  - docker-user (iptables backends only, where `nft` is missing): a rule
-#    at the top of DOCKER-USER for IPv4 and IPv6. Docker keeps DOCKER-USER
-#    across its restarts but creates it only when it starts.
+#    touches it, so it is loaded BEFORE docker.service at boot and no Docker
+#    restart removes it. Replaced in one nft transaction: there is no moment
+#    without the rule.
+#  - docker-user (iptables backends only, where `nft` is missing): a rule at
+#    the top of DOCKER-USER for IPv4 and IPv6.
+#
+# Failures are loud: apply verifies what it loaded and exits non-zero when the
+# rule is not in place, so the systemd unit fails and shows in
+# `systemctl --failed`; verify exits non-zero too. The hub has its own second
+# layer: a wildcard AI listener refuses to start without --ai-allow-peer, so
+# even with no host rule an outside connection is closed without an answer.
 #
 # NetBird down: wt0 absent, so every connection to the port is dropped (the
-# rule matches "not wt0"); nothing has to be reloaded when it returns.
+# rule matches "not wt0"); nothing is reloaded when it returns.
 set -eu
 PORT=${AI_PORT:-28082}
 IFACE=${AI_IFACE:-wt0}
@@ -35,11 +41,14 @@ case $IFACE in '' | *[!A-Za-z0-9_.-]*) echo "AI_IFACE must be an interface name"
 if [ "$MODE" = auto ]; then
 	if command -v nft >/dev/null 2>&1; then MODE=nft; else MODE=docker-user; fi
 fi
+case $MODE in nft | docker-user) ;; *) echo "AI_FW_MODE must be auto, nft or docker-user" >&2; exit 2 ;; esac
 
 nft_apply() {
-	# Replaced as a whole, so a second apply leaves one copy.
-	nft list table inet monitor_ai >/dev/null 2>&1 && nft delete table inet monitor_ai
+	# One transaction: create (if absent), delete, recreate. Either the new
+	# table is in place or the old one still is.
 	nft -f - <<NFT
+table inet monitor_ai
+delete table inet monitor_ai
 table inet monitor_ai {
 	chain forward {
 		type filter hook forward priority filter - 1; policy accept;
@@ -50,6 +59,10 @@ table inet monitor_ai {
 NFT
 }
 
+nft_ok() {
+	nft list table inet monitor_ai 2>/dev/null | grep -q "proto-dst $PORT iifname != \"$IFACE\".*drop"
+}
+
 ipt_rule() {
 	# $1: iptables or ip6tables; $2: -C, -I or -D
 	"$1" -w "$2" DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport "$PORT" ! -i "$IFACE" \
@@ -57,6 +70,7 @@ ipt_rule() {
 }
 
 du_apply() {
+	command -v iptables >/dev/null 2>&1 || { echo "neither nft nor iptables is available" >&2; return 1; }
 	for t in iptables ip6tables; do
 		command -v "$t" >/dev/null 2>&1 || continue
 		# Created here when Docker has not yet: Docker adopts an existing chain.
@@ -68,13 +82,38 @@ du_apply() {
 	done
 }
 
+du_ok() {
+	ipt_rule iptables -C 2>/dev/null || return 1
+	# IPv6: required wherever ip6tables exists.
+	if command -v ip6tables >/dev/null 2>&1; then ipt_rule ip6tables -C 2>/dev/null || return 1; fi
+}
+
+verify() {
+	if [ "$MODE" = nft ]; then nft_ok; else du_ok; fi
+}
+
 case ${1:-status} in
 apply)
 	if [ "$MODE" = nft ]; then nft_apply; else du_apply; fi
-	echo "monitor-ai firewall ($MODE): TCP $PORT only via $IFACE"
+	if verify; then
+		echo "monitor-ai firewall ($MODE): port $PORT only via $IFACE"
+	else
+		echo "monitor-ai firewall ($MODE): the rule is NOT in place after apply" >&2
+		exit 1
+	fi
+	;;
+verify)
+	if verify; then
+		echo "OK: port $PORT is dropped unless it arrives on $IFACE ($MODE)"
+	else
+		echo "FAIL: no monitor-ai rule for port $PORT ($MODE) — the AI port is not protected by the host firewall" >&2
+		exit 1
+	fi
 	;;
 remove)
-	nft list table inet monitor_ai >/dev/null 2>&1 && nft delete table inet monitor_ai
+	if command -v nft >/dev/null 2>&1 && nft list table inet monitor_ai >/dev/null 2>&1; then
+		nft delete table inet monitor_ai
+	fi
 	for t in iptables ip6tables; do
 		command -v "$t" >/dev/null 2>&1 || continue
 		while ipt_rule "$t" -C 2>/dev/null; do ipt_rule "$t" -D; done
@@ -84,14 +123,16 @@ remove)
 status)
 	echo "docker firewall backend: $(docker info 2>/dev/null | sed -n 's/^ *Firewall Backend: *//p' | head -1)"
 	echo "iptables: $(iptables -V 2>/dev/null || echo none)"
+	echo "mode: $MODE, port $PORT, interface $IFACE"
 	nft list table inet monitor_ai 2>/dev/null || echo "nft table inet monitor_ai: absent"
 	for t in iptables ip6tables; do
 		command -v "$t" >/dev/null 2>&1 || continue
 		if ipt_rule "$t" -C 2>/dev/null; then echo "$t DOCKER-USER rule: present"; else echo "$t DOCKER-USER rule: absent"; fi
 	done
+	if verify; then echo "verify: OK"; else echo "verify: FAIL"; fi
 	;;
 *)
-	echo "usage: $0 apply|remove|status" >&2
+	echo "usage: $0 apply|verify|remove|status" >&2
 	exit 2
 	;;
 esac

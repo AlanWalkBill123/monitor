@@ -1,0 +1,11 @@
+# Enhanced fork (Phase 12): re-applies and verifies the monitor-ai rule, in
+# case something flushed it (a firewall reload, a manual `nft flush ruleset`).
+# Idempotent; fails visibly when the rule cannot be put back.
+[Unit]
+Description=monitor-ai: re-check the AI port rule
+After=monitor-ai-firewall.service docker.service
+
+[Service]
+Type=oneshot
+Environment=AI_PORT=28082 AI_IFACE=wt0 AI_FW_MODE=auto
+ExecStart=/usr/local/sbin/monitor-ai-firewall.sh apply

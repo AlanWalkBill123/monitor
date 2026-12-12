@@ -345,6 +345,24 @@ settings.
   Nodes are unaffected; custom.10's command needs OpenSSL 3 on the node
   again.
 
+- `v1.6.0-custom.11` → `v1.6.0-custom.12` (外部接入, Phase 12) is a drop-in
+  image change, with the same schema (15) and the same pinned agents (custom
+  Linux 1.3.0.2, Windows 1.3.0.2):
+  - **Nothing new is reachable**: without `--ai-listen` there is no AI port,
+    and the integration is switched off until 外部接入 → 启用. The 外部接入
+    page appears in the panel.
+  - Turning AI access on is a separate, deliberate procedure, host firewall
+    first: `custom/AI.md`, "生产环境部署".
+  - From now on, back up the volume with `--exclude ./monitor-ai.state`, and
+    restore with `rm -f /data/monitor-ai.state` (§1 and §4 above). A
+    whole-machine snapshot rollback needs 全部作废 afterwards
+    (`custom/AI.md`).
+  - New `setting` rows, written only once the integration is used:
+    `ai_config`, `ai_state`, `ai:cred:*`, `ai:audit:*`, `ai:stats`.
+- **Rolling back from custom.12 to custom.11:** change the image in place,
+  after removing any `--ai-*` options and the 28082 port line (custom.11
+  refuses unknown options). Nodes are unaffected; the `ai*` rows stay inert.
+
 ## Image visibility (first release only)
 
 GHCR creates a new package as **private**. After the first publish, the owner

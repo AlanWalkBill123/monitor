@@ -26,7 +26,7 @@ trap 'docker rm -f $NAME >/dev/null 2>&1 || true; docker volume rm $VOL >/dev/nu
 
 start() {
 	docker rm -f $NAME >/dev/null 2>&1 || true
-	docker run -d --name $NAME -v $VOL:/data -p $MAIN:28080 -p $AI:28082 "$IMAGE" --ai-listen 0.0.0.0:28082 >/dev/null
+	docker run -d --name $NAME -v $VOL:/data -p $MAIN:28080 -p $AI:28082 "$IMAGE" --ai-listen 0.0.0.0:28082 --ai-allow-peer 0.0.0.0/0 >/dev/null
 	for _ in $(seq 60); do curl -fsS -o /dev/null "http://$MAIN/api/me" 2>/dev/null && return; sleep 1; done
 	docker logs $NAME | tail -20
 	return 1

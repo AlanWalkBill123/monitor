@@ -1,0 +1,10 @@
+# Enhanced fork (Phase 12): every 5 minutes, see monitor-ai-firewall-check.service.
+[Unit]
+Description=monitor-ai: re-check the AI port rule every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

@@ -83,7 +83,7 @@ function Header({ s, reload, onSettings }: { s: Status; reload: () => void; onSe
       )}
       <div className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-4">
         <span>今日 请求 <b>{s.today.served}</b> · 拒绝 <b>{s.today.refused}</b> · 限流 <b>{s.today.rate_limited}</b></span>
-        <span>允许来源 {s.listener.allow_peers.length ? s.listener.allow_peers.join("、") : <span className="text-near">未限制（建议 --ai-allow-peer）</span>}</span>
+        <span>允许来源 {s.listener.allow_peers.length ? s.listener.allow_peers.join("、") : <span className="text-near">未限制（仅限非通配监听地址）</span>}</span>
         <span>拒绝连接 {s.refused_peers} 次</span>
         <span>访问地址 {s.config.base_url || <span className="text-muted-foreground">未设置</span>}</span>
       </div>

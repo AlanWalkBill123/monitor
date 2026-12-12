@@ -1359,3 +1359,19 @@ async fn network_pages_by_node_and_history_rate_is_429() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
     assert!(r.headers.get("retry-after").is_some());
 }
+
+/// A wildcard AI listener without --ai-allow-peer does not start: the hub's
+/// own peer check is mandatory, so a missing host firewall cannot leave the
+/// API answering the Internet. The hub keeps running.
+#[tokio::test]
+async fn a_wildcard_listener_without_allowed_peers_does_not_start() {
+    let h = hub();
+    let free = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+    let addr = SocketAddr::from(([0, 0, 0, 0], free));
+    tokio::time::timeout(std::time::Duration::from_secs(2), super::run_listener(h.app.clone(), addr, vec![]))
+        .await
+        .expect("returns at once, without binding");
+    let l = h.app.ai.listener.lock().unwrap().clone();
+    assert!(!l.bound && l.error.contains("--ai-allow-peer"), "{l:?}");
+    assert!(std::net::TcpListener::bind(addr).is_ok(), "nothing was bound");
+}

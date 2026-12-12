@@ -1,17 +1,21 @@
 # Enhanced fork (Phase 12): the additions to an existing monitor service for
-# the AI listener (custom/AI.md). Merge by hand; keep your own image, volume
-# and existing ports. Off unless these lines are added.
+# the AI listener (custom/AI.md, "生产环境部署", step 4). Merge by hand; keep
+# your own image tag, volume, environment, existing ports and existing
+# command entries. Off unless these lines are added, and only after the host
+# firewall passes `monitor-ai-firewall.sh verify` (step 2).
 services:
   monitor:
     command:
       - --ai-listen
       - 0.0.0.0:28082
+      # Mandatory with a wildcard: without it the AI listener does not start.
+      # The NetBird addresses of the machines running assistants, one /32
+      # each (or the whole NetBird range 100.64.0.0/10). Never Docker's
+      # bridge range.
       - --ai-allow-peer
-      - 100.64.0.0/10        # NetBird's range; narrow it to the peers you use
+      - 100.64.12.34/32
     ports:
       # Explicit 0.0.0.0: IPv4 only, so Docker creates no IPv6 publication.
       # Not the NetBird address: with NetBird down at boot Docker could not
       # bind it and the whole container, monitoring included, would not start.
-      # Reachability is limited by monitor-ai-firewall (wt0 only) and by
-      # --ai-allow-peer (the TCP peer, never a header).
       - "0.0.0.0:28082:28082"

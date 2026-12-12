@@ -90,17 +90,31 @@ jobs:
       - run: gunzip -c image.tar.gz | docker load
       - name: Docker with the ${{ matrix.backend }} backend, IPv6 on
         run: $T setup ${{ matrix.backend }} && $T net up
-      - name: Control — neither layer
-        run: $T hub monitor-hub:ai-test none && $T token && $T check "control" open
+      - name: No --ai-allow-peer on a wildcard — the AI listener does not start
+        run: |
+          $T hub monitor-hub:ai-test none
+          docker logs monitor-ai-test 2>&1 | grep -q "needs --ai-allow-peer" || { echo "::error::no refusal logged"; exit 1; }
+          $T check "no --ai-allow-peer" refused-start
+      - name: Control — neither layer (every peer admitted explicitly)
+        run: $T hub monitor-hub:ai-test any && $T token && $T check "control" open
       - name: The hub's peer check alone (no firewall rule)
         run: $T hub monitor-hub:ai-test && $T token && $T check "hub only" hub-layer
       - name: Rule (${{ matrix.mode }}) and peer check
         run: |
           $T fw apply ${{ matrix.mode }}
+          $T fw verify ${{ matrix.mode }}
           $T check "isolated" isolated
           peers=$($T peer-audit)
           echo "peers the hub logged for served requests: $peers" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$peers" = 100.100.0.2 ] || { echo "::error::the hub did not see the real TCP peer"; exit 1; }
+      - name: A flushed rule fails verify loudly; apply restores it
+        run: |
+          sudo nft delete table inet monitor_ai 2>/dev/null || true
+          while sudo iptables -w -D DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport 28082 ! -i wt0 -m comment --comment monitor-ai-only-via-wt0 -j DROP 2>/dev/null; do :; done
+          if $T fw verify ${{ matrix.mode }}; then echo "::error::verify passed without the rule"; exit 1; fi
+          echo "| flushed | verify without the rule | exit 1 | ok |" >> /var/tmp/monitor-ai-isolation/results.txt
+          $T fw apply ${{ matrix.mode }}
+          $T check "rule restored by apply" isolated
       - name: docker restart of the container
         run: docker restart monitor-ai-test && sleep 3 && $T check "after container restart" isolated
       - name: systemctl restart docker
@@ -192,8 +206,9 @@ jobs:
           scp -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i vmkey -P 2222 kit.tgz image.tar.gz ubuntu@127.0.0.1:
           $S 'mkdir -p kit && tar -C kit -xzf kit.tgz && gunzip -c image.tar.gz | sudo docker load'
           $S 'sudo install -m 0755 kit/custom/ai-firewall/monitor-ai-firewall.sh /usr/local/sbin/ &&
-              sudo install -m 0644 kit/custom/ai-firewall/monitor-ai-firewall.service /etc/systemd/system/ &&
-              sudo systemctl daemon-reload && sudo systemctl enable --now monitor-ai-firewall'
+              sudo install -m 0644 kit/custom/ai-firewall/monitor-ai-firewall.service kit/custom/ai-firewall/monitor-ai-firewall-check.service kit/custom/ai-firewall/monitor-ai-firewall-check.timer /etc/systemd/system/ &&
+              sudo systemctl daemon-reload && sudo systemctl enable --now monitor-ai-firewall monitor-ai-firewall-check.timer &&
+              sudo /usr/local/sbin/monitor-ai-firewall.sh verify'
       - name: Before the first reboot
         run: |
           $S 'sudo usermod -aG docker ubuntu'
@@ -210,6 +225,8 @@ jobs:
               dk=$(systemctl show -p ExecMainStartTimestampMonotonic --value docker) &&
               echo "unit active at ${fw} us, dockerd started at ${dk} us (monotonic)" | tee -a /var/tmp/monitor-ai-isolation/results.txt &&
               [ "$fw" -lt "$dk" ] &&
+              sudo /usr/local/sbin/monitor-ai-firewall.sh verify | tee -a /var/tmp/monitor-ai-isolation/results.txt &&
+              systemctl is-active monitor-ai-firewall-check.timer | tee -a /var/tmp/monitor-ai-isolation/results.txt &&
               for _ in $(seq 60); do curl -fsS -o /dev/null http://127.0.0.1:28081/api/me 2>/dev/null && break; sleep 2; done &&
               $T net up && $T net wt0-down &&
               $T check "VM after reboot, NetBird not up" wt0-down &&
