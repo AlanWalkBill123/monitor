@@ -538,6 +538,28 @@ async fn a_credential_is_bound_to_its_protocols() {
     assert_eq!(get(&h.app, "/api/ai/v1/", Some(&mcp_only)).await.status, StatusCode::FORBIDDEN);
 }
 
+/// One credential flooding past its own rate does not spend the global
+/// allowance: another credential is still served.
+#[tokio::test]
+async fn a_credential_past_its_rate_leaves_the_global_allowance_to_others() {
+    let h = hub();
+    let mut c = super::config(&h.app);
+    c.global_per_min = 60;
+    h.app.db.set(super::CONFIG_KEY, &serde_json::to_string(&c).unwrap()).unwrap();
+    super::reload_config(&h.app);
+    h.app.ai.limits.clear();
+    let (_, noisy) = issue_with(&h.app, all_nodes(), &EVERYTHING, &["api"], 20);
+    let (_, quiet) = issue_with(&h.app, all_nodes(), &EVERYTHING, &["api"], 20);
+    let mut served = 0;
+    for _ in 0..300 {
+        if get(&h.app, "/api/ai/v1/", Some(&noisy)).await.status == StatusCode::OK {
+            served += 1;
+        }
+    }
+    assert_eq!(served, 20, "the noisy credential's own burst");
+    assert_eq!(get(&h.app, "/api/ai/v1/", Some(&quiet)).await.status, StatusCode::OK);
+}
+
 // ---- credentials from before custom.13 (custom/AI.md, "从 custom.12 升级") ----
 
 /// A credential as custom.12 stored it: no `model`, `reach` as given.

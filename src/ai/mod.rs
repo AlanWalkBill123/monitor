@@ -760,12 +760,15 @@ async fn gate(State(app): State<Shared>, mut req: Request, next: Next) -> Respon
     }
     let t = Instant::now();
     // Bursts of a third of a minute's allowance, at least 20 (50 for all).
-    let global = cfg.global_per_min.clamp(1, 3_000);
-    if let Err(retry) = app.ai.limits.take("*global", global, (global / 3).clamp(50, 1_000), t) {
-        return finish(&app, event, too_many(retry), "rate");
-    }
+    // The credential's own bucket first: a client past its own rate is
+    // refused without spending the global allowance the other assistants
+    // share (custom.13; custom.12 charged the global bucket first).
     let rate = grant.rate.clamp(1, 600);
     if let Err(retry) = app.ai.limits.take(&grant.cred, rate, (rate / 3).clamp(20, 200), t) {
+        return finish(&app, event, too_many(retry), "rate");
+    }
+    let global = cfg.global_per_min.clamp(1, 3_000);
+    if let Err(retry) = app.ai.limits.take("*global", global, (global / 3).clamp(50, 1_000), t) {
         return finish(&app, event, too_many(retry), "rate");
     }
     let Ok(_permit) = app.ai.in_flight.try_acquire() else {
