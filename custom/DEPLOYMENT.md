@@ -376,6 +376,18 @@ settings.
     not affected by the move.
   - No new `setting` row; credentials gain a `model` field that custom.12
     ignores.
+  - AI stays off by default: no AI port without `--ai-listen`, and every AI
+    request answers `503` until 外部接入 → 启用.
+  - **Exposure to the Internet** is reviewed only for an **HTTPS reverse
+    proxy** in front of the AI port, under the conditions in
+    `custom/AI.md`, "公网暴露评审". Do not publish the AI port directly to the
+    Internet over plain HTTP: the token would cross the network in the clear
+    and a slow-client flood from many addresses can deny the AI listener.
+  - Behind a reverse proxy every client shares the proxy's address on the
+    hub, and with it one 32-connection limit and one unknown-token lockout;
+    per-client limits belong in the proxy.
+  - Configure clients with `Authorization: Bearer mai_…`. A bare `mai_…`
+    value is accepted only for clients that cannot add the scheme.
 - **Rolling back from custom.13 to custom.12:** change the image in place.
   custom.12 needs `--ai-allow-peer` on a wildcard `--ai-listen` (without it,
   only its AI listener stays off). Credentials issued or confirmed by

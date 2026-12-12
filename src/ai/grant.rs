@@ -357,7 +357,7 @@ fn from_hex(h: &str) -> Option<[u8; 32]> {
 
 /// A plausible token: the prefix and 43 base64url characters. Anything else
 /// is refused before a lookup.
-fn well_formed(token: &str) -> bool {
+pub(super) fn well_formed(token: &str) -> bool {
     token.len() == TOKEN_LEN
         && token.starts_with(TOKEN_PREFIX)
         && token

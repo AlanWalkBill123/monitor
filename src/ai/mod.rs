@@ -606,7 +606,12 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
     match v.split_once(' ') {
         Some((scheme, token)) => scheme.eq_ignore_ascii_case("bearer").then(|| token.trim()),
-        None => v.starts_with(grant::TOKEN_PREFIX).then_some(v),
+        // Compatibility for clients that send the credential without a
+        // scheme (xAI's remote-MCP `authorization` field does not document
+        // one). Only the exact Monitor token format is taken; the value then
+        // goes through the same authentication and authorization as a
+        // `Bearer` one. `Bearer` stays the documented form.
+        None => grant::well_formed(v).then_some(v),
     }
 }
 
@@ -696,7 +701,7 @@ async fn gate(State(app): State<Shared>, mut req: Request, next: Next) -> Respon
         // A locked-out address is answered without counting or notifying
         // again. The lockout holds back unknown tokens only: a valid one from
         // the same address is served, so a stale client or an attacker
-        // behind a shared address (NAT, the public route's proxy) cannot
+        // behind a shared address (NAT, a reverse proxy) cannot
         // lock the other assistants out.
         Err(grant::Refusal::Unknown) if app.ai.throttle.locked(ip) => {
             return finish(&app, event, too_many(900), "lockout");

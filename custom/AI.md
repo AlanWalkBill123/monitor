@@ -76,8 +76,15 @@ checks the scope again.
 
 - `mai_` followed by 43 base64url characters (256 bits from the OS). Shown
   **once**. The hub keeps only its SHA-256.
-- Accepted only in the `Authorization` header: `Bearer mai_…`, or the bare
-  `mai_…` value (xAI's remote MCP `authorization` field, below). A query
+- Accepted only in the `Authorization` header. **`Authorization: Bearer
+  mai_…` is the documented form**; configure every client with it where the
+  client allows. For clients that send the value without a scheme (xAI's
+  remote MCP `authorization` field, below), a bare value is also taken, but
+  only if it is exactly a Monitor token (`mai_` and 43 base64url characters);
+  anything else without a scheme is treated as no credential. A bare token
+  then goes through exactly the same checks as a `Bearer` one (lookup,
+  expiry, revocation, the custom.12 boundary, protocol, nodes, scopes,
+  rates, the unknown-token lockout, the access log). A query
   parameter named `token`, `access_token`, `key`, `api_key`, `apikey` or
   `bearer` is refused with `400`. Cookies, `X-API-Key` and forwarding headers
   never authenticate.
@@ -330,6 +337,16 @@ services:
     client's;
   - the unknown-token lockout applies to the proxy's address, for unknown
     tokens only: a valid credential through it is always served;
+  - **all proxied clients share the proxy's 32-connection limit** (the
+    per-address cap): at most 32 connections from the proxy to the hub are
+    open at once, whatever the number of clients behind it; further ones are
+    closed at accept and counted on 外部接入. With the in-flight ceiling of 8
+    concurrent queries this is not a bottleneck for normal use, but past 32
+    simultaneous upstream connections the proxy's next request fails (the
+    proxy answers `502`), and clients holding requests open slow the others.
+    If you configure an upstream keep-alive pool, keep it well below 32 (the
+    shipped examples use none); put per-client connection and rate limits in
+    the proxy;
   - `--ai-allow-peer <proxy address>` makes the hub refuse anything that did
     not come through the proxy (with a fixed address on the Docker network,
     or when the proxy is on the host: the bridge gateway).
@@ -526,12 +543,30 @@ custom.12 / custom.13:
 - **A separate process** would isolate memory and crashes, at the cost of a
   second binary or mode, IPC for every query, and a second deployment unit.
   Not done: every scenario left monitoring within the criteria above.
-- **Distributed connection floods** can deny the AI listener (never
-  monitoring); the proxy or the network absorbs those.
-- **Heavy valid queries** contend with inspection for the database; the
-  global limit bounds them.
-- **Not measured here:** real xAI traffic, loads longer than 40 s per
-  scenario, hosts with one vCPU.
+- **Distributed slow clients.** Slow or idle connections from many
+  addresses (measured: 50 addresses × 30 trickling connections) fill the 256
+  connection slots and deny the AI listener to legitimate assistants for as
+  long as they last. Monitoring is not affected. The hub cannot tell these
+  apart from slow legitimate clients; a reverse proxy that reads whole
+  requests before forwarding (both examples do) or the network must absorb
+  them. This is one reason direct plain-HTTP Internet exposure did not pass.
+- **Proxied clients share one address.** Behind a reverse proxy every client
+  is the proxy to the hub: one 32-connection limit and one unknown-token
+  lockout (for unknown tokens only) for all of them. Per-client limits belong
+  in the proxy.
+- **Valid-credential load.** Requests with valid credentials are real work:
+  clients ignoring `429` at 10× the default global limit slowed inspection
+  2.07× in the benchmark. Keep the global limit at the default (300/min) or
+  lower, and give each assistant a modest per-credential rate.
+- **Benchmark limitations.** One 2-vCPU KVM guest, 500 synthetic nodes,
+  attackers on the same machine (separate processes at nice 19, so they also
+  compete for its CPU), 40 s per scenario, three rounds for the floods and a
+  single run for the slowloris scenarios. Not measured: a 1-vCPU host, loads
+  longer than 40 s, real Internet latency and packet loss, a reverse proxy
+  in the measured path (the proxy was tested for behaviour in CI, not for
+  load), larger fleets, real xAI or Grok traffic. Figures elsewhere may
+  differ; the criteria and the tools to re-run them are in the review
+  folder (`bench13.py`).
 
 ## Dependencies
 

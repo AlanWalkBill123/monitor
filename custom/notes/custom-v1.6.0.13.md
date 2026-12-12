@@ -20,7 +20,7 @@ Thirteenth enhanced Monitor Hub release, still based on upstream **monitor-probe
   5. local access.
 - **The examples are optional.** The firewall script and its units moved to `custom/examples/ai-firewall/` and now require `AI_IFACE` to be set; copies already installed on a host keep working. Tested nginx and Caddy configurations are in `custom/examples/ai-proxy/`.
 - **Credentials no longer have a network "reach".** They are defined by protocols, nodes, scopes, expiry, rate and revocation.
-- **Generic static-token MCP.** Assistants in a vendor's cloud, such as Grok Bot and the xAI API, connect through an HTTPS reverse proxy. A bare `mai_…` value in `Authorization` is accepted as well as `Bearer mai_…`. OAuth (ChatGPT and similar) is custom.14.
+- **Generic static-token MCP.** Assistants in a vendor's cloud, such as Grok Bot and the xAI API, connect through an HTTPS reverse proxy. `Authorization: Bearer mai_…` remains the documented form. For clients that cannot add a scheme, a bare value is accepted only if it is exactly a Monitor token (`mai_` and 43 base64url characters), and then passes exactly the same authentication and authorization checks. OAuth (ChatGPT and similar) is custom.14.
 - **外部接入 shows each setting separately:**
   - 监听地址;
   - 来源限制;
@@ -67,16 +67,19 @@ Musl release builds, 500 nodes, a 2-vCPU KVM guest; inspections ran back to back
 
 ## Known limitations and remaining risks
 
-- **Public exposure is reviewed for an HTTPS reverse proxy only** (`custom/AI.md`, "公网暴露评审", with its conditions). Direct plain-HTTP exposure to the Internet did not pass: the token would cross the network in the clear, and a connection flood from many addresses can deny the AI listener. Monitoring is unaffected either way.
+- **Public exposure is accepted only through an HTTPS reverse proxy**, under the conditions in `custom/AI.md`, "公网暴露评审". **Direct plain-HTTP exposure to the Internet is not safe and did not pass the review:** the token would cross the network in the clear, and slow clients from many addresses can deny the AI listener.
+- **Distributed slow clients.** Slow or idle connections from many addresses (measured: 50 × 30) fill the AI listener's 256 slots and deny it to legitimate assistants while they last. Monitoring is unaffected. A proxy that reads whole requests before forwarding, or the network, must absorb them.
+- **Reverse-proxied clients share the proxy's address**: on the hub they share one 32-connection limit (past it the proxy's next request fails with `502`) and one unknown-token lockout, and the access log shows the proxy's address (the proxy's log has the client's). Per-client limits belong in the proxy.
+- **Valid-credential load.** Valid requests are real work: clients ignoring `429` at 10× the default global limit slowed inspection 2.07×. Keep the global limit at the default (300/min) or lower for public exposure.
 - **Same process.** `panic = "abort"` stays. A panic anywhere stops monitoring until the container restarts. The risk is reduced by the lints and fuzzing, not removed. A separate process was evaluated and not needed by the evidence.
-- **Heavy valid queries contend with inspection** for the database; the global limit bounds them.
-- **The access log shows the proxy's address** behind a reverse proxy; the proxy's log has the client.
 - **Snapshot rollbacks** still revive old credentials until 全部作废.
+- **Benchmark limitations.** One 2-vCPU KVM guest, 500 synthetic nodes, attackers on the same machine, 40 s per scenario, three rounds for floods and one run for the slowloris scenarios, no reverse proxy in the measured path. Results elsewhere may differ.
 - **Not tested here:**
   - real xAI and Grok traffic (it needs a public deployment);
   - the Codex and Grok command-line clients;
   - loads longer than 40 s per scenario;
-  - one-vCPU hosts.
+  - one-vCPU hosts;
+  - real Internet latency and packet loss, and fleets larger than 500 nodes.
 
 ## Tested
 
@@ -85,7 +88,7 @@ Musl release builds, 500 nodes, a 2-vCPU KVM guest; inspections ran back to back
   - in addition:
     - the custom.12 credential boundary and confirmation;
     - the rate order;
-    - the bare `mai_` token;
+    - the bare token: accepted only in the exact Monitor format, and checked like a `Bearer` one (unknown, revoked, malformed);
     - real-socket tests of the connection caps, head timeouts (silent, half-sent, idle and trickled), header limits, an HTTP/2 preface, the optional peer check and forwarded-header spoofing;
     - 1,500 seeded router inputs and 600 malformed-HTTP connections.
 - **The review run:** 100,000 router-level inputs and 25,000 malformed-HTTP connections, with no 500 and no panic.

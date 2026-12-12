@@ -170,6 +170,12 @@ fn all_nodes() -> NodeSel {
     NodeSel { mode: "all".into(), ..Default::default() }
 }
 
+fn hdr(authorization: &str) -> axum::http::HeaderMap {
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(axum::http::header::AUTHORIZATION, authorization.parse().unwrap());
+    h
+}
+
 fn issue(app: &App, nodes: NodeSel, scopes: &[&str]) -> (String, String) {
     issue_with(app, nodes, scopes, &["api", "mcp"], 600)
 }
@@ -406,8 +412,8 @@ async fn every_malformed_or_foreign_credential_is_refused_alike() {
         .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{k}");
     }
-    // A bare token, as xAI's `authorization` field may send it: accepted;
-    // a bare unknown value is an unknown token.
+    // A bare token, as xAI's `authorization` field may send it: accepted
+    // only in the exact Monitor format, and then checked like a Bearer one.
     h.app.ai.throttle.clear(peer().ip());
     let bare = send_to(
         &super::router(h.app.clone()),
@@ -415,13 +421,52 @@ async fn every_malformed_or_foreign_credential_is_refused_alike() {
     )
     .await;
     assert_eq!(bare.status, StatusCode::OK);
+    assert_eq!(super::bearer(&hdr(s.as_str())), Some(s.as_str()));
+    let unknown = super::grant::new_secret();
+    assert_eq!(super::bearer(&hdr(&unknown)), Some(unknown.as_str()));
+    for bad in [
+        "mai_nope".to_owned(),
+        format!("{s}x"),
+        s[..s.len() - 1].to_owned(),
+        format!("{}!", &s[..s.len() - 1]),
+        format!("MAI_{}", &s[4..]),
+        s[4..].to_owned(),
+        format!("{s},{s}"),
+    ] {
+        assert_eq!(super::bearer(&hdr(&bad)), None, "{bad}");
+        h.app.ai.throttle.clear(peer().ip());
+        let r = send_to(
+            &super::router(h.app.clone()),
+            req("GET", path, None).header("authorization", bad.as_str()).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{bad}");
+    }
+    // A well-formed bare token that was never issued is an unknown token,
+    // counted towards the lockout exactly like a Bearer one.
     h.app.ai.throttle.clear(peer().ip());
     let r = send_to(
         &super::router(h.app.clone()),
-        req("GET", path, None).header("authorization", "mai_nope").body(Body::empty()).unwrap(),
+        req("GET", path, None).header("authorization", unknown.as_str()).body(Body::empty()).unwrap(),
     )
     .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // A revoked credential sent bare is refused like a revoked Bearer one.
+    let (id2, s2) = issue(&h.app, all_nodes(), &EVERYTHING);
+    grant::change(&h.app, |all, _| {
+        all.iter_mut().find(|c| c.id == id2).unwrap().revoked_at = chrono::Utc::now().timestamp();
+        Ok(())
+    })
+    .unwrap();
+    h.app.ai.throttle.clear(peer().ip());
+    for v in [s2.clone(), format!("Bearer {s2}")] {
+        let r = send_to(
+            &super::router(h.app.clone()),
+            req("GET", path, None).header("authorization", v.as_str()).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{v}");
+    }
     // A scheme other than Bearer.
     h.app.ai.throttle.clear(peer().ip());
     let r = send_to(
