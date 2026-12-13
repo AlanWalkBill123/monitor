@@ -1,6 +1,6 @@
 [package]
 name = "monitor-hub"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2021"
 license = "MIT"
 description = "Lightweight server monitoring hub"
@@ -15,7 +15,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 axum = { version = "0.8", features = ["ws", "macros"] }
-rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 argon2 = "0.5"
 rand = "0.9"
@@ -71,6 +71,10 @@ tokio = { version = "1", features = ["test-util"] }
 unwrap_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
+
+[lints.cargo]
+# A dependency nothing uses still costs compile time and audit surface.
+unused_dependencies = "deny"
 
 [profile.release]
 codegen-units = 1
