@@ -120,9 +120,8 @@ jobs:
       - run: npm ci && npm run build
         working-directory: web-admin
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
-        with:
-          targets: ${{ matrix.target }}
+      # The toolchain comes from rust-toolchain.toml (upstream); cross builds with it.
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
 
       - run: cargo install --locked cross --version 0.2.5
       - run: cross build --release --locked --target ${{ matrix.target }}
@@ -180,3 +179,13 @@ jobs:
 
       - name: Container acceptance test (${{ matrix.platform }})
         run: scripts/custom-docker-test.sh monitor-hub:test | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # From the previous published custom release and back, with the fork's
+      # own data. Update PREVIOUS after each release (its image index digest).
+      - name: Upgrade from the previous custom release and rollback (${{ matrix.platform }})
+        env:
+          PREVIOUS: ghcr.io/alanwalkbill123/monitor@sha256:042dd7ad8c3d4915176fc2c59185ecd9f9bf9327a6e463a405a2bd43095929d1 # custom-v1.6.0.13
+        run: |
+          docker pull -q "$PREVIOUS"
+          { echo "### Upgrade from the previous custom release and rollback"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          scripts/custom-release-upgrade-test.sh monitor-hub:test "$PREVIOUS" | tee -a "$GITHUB_STEP_SUMMARY"

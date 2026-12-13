@@ -54,9 +54,8 @@ jobs:
           cache-dependency-path: web-admin/package-lock.json
       - run: npm ci && npm run build
         working-directory: web-admin
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
-        with:
-          targets: x86_64-unknown-linux-musl
+      # The toolchain and its components come from rust-toolchain.toml (upstream).
+      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
       - run: cargo install --locked cross --version 0.2.5
       # The release build: the same target, profile and Dockerfile.
       - run: cross build --release --locked --target x86_64-unknown-linux-musl

@@ -76,7 +76,8 @@ jobs:
           cache-dependency-path: web-admin/package-lock.json
       - run: npm ci && npm run build
         working-directory: web-admin
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-12
+      # The toolchain and its components come from rust-toolchain.toml (upstream).
+      - run: rustup toolchain install
       - run: cargo build --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
