@@ -49,12 +49,14 @@ ai() {
 	curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H "Authorization: Bearer $1" "http://$IP:28082/api/ai/v1/" 2>/dev/null || echo unreachable
 }
 # The fork's stored state as the panel reads it; volatile fields left out.
+# Payments are listed for a bounded window around today.
+FROM=$(date -u -d '-40 days' +%F) TO=$(date -u -d '+40 days' +%F)
 snap() {
 	A GET /api/nodes | jq -c '[.nodes[] | {name, expires_at, billing_cycle, price, currency}] | sort_by(.name)'
 	A GET /api/settings | jq -c '{site_name, auto_renew, notify_expiry}'
 	A GET "/api/assets/$ID" | jq -c .asset
 	A GET "/api/assets/$ID/recovery" | jq -c '[.book.projects[] | {id, name, amount, currency, cycle, due, last_paid, status}]'
-	A GET '/api/assets/payments?from=2026-01-01&to=2027-12-31' | jq -c '[.payments[] | {id, project, amount, currency, paid_on}]'
+	A GET "/api/assets/payments?from=$FROM&to=$TO" | jq -c '[.payments[] | {id, project, amount, currency, paid_on}]'
 	A GET /api/assets/config | jq -c .config
 	A GET /api/analysis/config | jq -c .config
 }
@@ -85,7 +87,7 @@ A POST "/api/assets/$ID/recovery/$PID/payments" "{\"request\":\"req-upgrade-1\",
 A PUT /api/ai-admin/config '{"enabled":true}' >/dev/null
 OLDCRED=$(cred before)
 expect "old: credential served" 200 "$(ai "$OLDCRED")"
-expect "old: one payment recorded" 1 "$(A GET '/api/assets/payments?from=2026-01-01&to=2027-12-31' | jq '.payments | length')"
+expect "old: one payment recorded" 1 "$(A GET "/api/assets/payments?from=$FROM&to=$TO" | jq '.payments | length')"
 S0=$(snap)
 [ -n "$S0" ] || { echo "no state read"; exit 1; }
 
@@ -124,7 +126,8 @@ curl -fsS -X POST -H "Cookie: monitor_session=$(cat "$W/cookie")" -H 'Origin: ht
 for _ in $(seq 60); do curl -fsS -o /dev/null "http://$MAIN/api/me" 2>/dev/null && break; sleep 1; done
 run "$OLD"
 expect "old restores the new panel backup: data" "$S1" "$(snap)"
-expect "old restores the new panel backup: credentials voided" "000" "$(ai "$NEWCRED" | sed 's/^4[0-9][0-9]$/000/')"
+expect "old restores the new panel backup: every credential voided" true "$(A GET /api/ai-admin/status | jq '[.credentials[] | .status != "active"] | all')"
+expect "old restores the new panel backup: the credential is refused" refused "$(ai "$NEWCRED" | sed 's/^[45][0-9][0-9]$/refused/')"
 
 # ---- 6. the pre-upgrade volume backup, then forward again ----
 stop
