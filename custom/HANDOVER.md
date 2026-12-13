@@ -84,6 +84,10 @@ None open.
 4. Cross-repository tests (an agent candidate against the hub) are dispatched by hand.
 5. GitHub can silently switch off a fork's workflows. Only the run history shows it.
 
+6. `chrono` 0.4.46 (an upstream dependency) is flagged unmaintained (RUSTSEC-2026-0543). It is
+   informational, not a vulnerability; the audit lists it as an allowed warning. Left unchanged, as
+   upstream ships it; watch for an upstream replacement.
+
 ### Optional future features (not planned)
 
 - OAuth for ChatGPT-style connectors. Deferred until there is an actual requirement.

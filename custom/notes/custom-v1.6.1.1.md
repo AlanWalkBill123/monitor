@@ -27,6 +27,11 @@ First enhanced Monitor Hub release on upstream **monitor-probe/monitor v1.6.1**.
 - **Roll back to custom.13:** change the image in place. custom.13 opens the volume this release has written, and restores its panel backups. AI credentials keep working across the upgrade and the rollback; a restore voids them, as every restore does.
 - **Roll back to an official image:** possible as before, without the enhanced features and with automatic expiry extension back.
 
+## Known limitations
+
+- **`chrono` is unmaintained** (RUSTSEC-2026-0543, informational, not a vulnerability). It is an upstream dependency at 0.4.46, the version upstream v1.6.1 uses, and it is left unchanged here; the dependency audit reports it as an allowed warning. A replacement belongs upstream.
+- Earlier releases (custom.13 and before, agents 1.3.0.2) still ship `serde_json` 1.0.154 until they are replaced.
+
 ## Tested
 
 - **custom-ci:** Rust and panel checks with Rust 1.100.1 and upstream's unused-dependency rule (353 Rust tests); the lifecycle against the agent candidate (official ⇄ Linux 增强版 with the new `install.sh`); the one-command matrix with the published signed releases on nine platforms.
