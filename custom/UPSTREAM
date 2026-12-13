@@ -2,5 +2,5 @@
 # sync/ branch (scripts/custom-upstream-sync.sh writes it); see
 # custom/MAINTENANCE.md.
 repo=monitor-probe/monitor
-tag=v1.6.0
-commit=c08d61fa46315cae33711016bbed194c213ba8f9
+tag=v1.6.1
+commit=0d55ea20354ccb913dfba9a8b854b37123856315
