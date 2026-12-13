@@ -26,3 +26,13 @@ First enhanced Monitor Hub release on upstream **monitor-probe/monitor v1.6.1**.
 - **Upgrade:** a drop-in image change from custom.13 (or from official v1.6.1 or v1.6.0); see `custom/DEPLOYMENT.md`. Back up first, as always.
 - **Roll back to custom.13:** change the image in place. custom.13 opens the volume this release has written, and restores its panel backups. AI credentials keep working across the upgrade and the rollback; a restore voids them, as every restore does.
 - **Roll back to an official image:** possible as before, without the enhanced features and with automatic expiry extension back.
+
+## Tested
+
+- **custom-ci:** Rust and panel checks with Rust 1.100.1 and upstream's unused-dependency rule (353 Rust tests); the lifecycle against the agent candidate (official ⇄ Linux 增强版 with the new `install.sh`); the one-command matrix with the published signed releases on nine platforms.
+- **custom-build:** amd64 and arm64 images, then:
+  - the container test from the official 1.6.1 image and back, with the latest official agent relayed after its signature check;
+  - **custom.13 to this release and back** on one volume (`scripts/custom-release-upgrade-test.sh`), with a node, settings, an asset record, a recovery project and payment, finance and analysis settings and an AI credential: the data unchanged across the upgrade, a restart and the rollback; credentials served both ways; custom.13 restoring this release's panel backup (credentials voided, as for any restore); the pre-upgrade volume backup in both directions.
+- **custom-ai-isolation:** every deployment scenario of custom.13, unchanged.
+- **custom-windows-e2e:** the bundled Windows agent, and the Windows agent 1.3.1.1 candidate built by the agent's CI, against this hub.
+- **audit:** no advisory in this release's dependencies.
