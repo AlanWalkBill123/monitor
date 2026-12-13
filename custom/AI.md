@@ -465,9 +465,11 @@ hub accepts the header with or without it. The native SDK takes
 the bot's secret store, never in prompts or code. Transport: Streamable HTTP
 (the hub answers JSON; no session).
 
-Not tested against xAI's servers from here (that needs a public deployment);
-the protocol path is the same one tested with Claude Code and the official MCP
-Python SDK, and through nginx and Caddy in CI.
+**Verified:** Grok Bot, with real traffic, by the owner in production
+(custom.13 behind an HTTPS reverse proxy, December 2026): it lists and calls
+the tools with its own credential. **Not tested:** the xAI API's remote MCP
+tool and the Grok app. The protocol path is the same one tested with Claude
+Code and the official MCP Python SDK, and through nginx and Caddy in CI.
 
 ## 公网暴露评审 (gate G-P)
 

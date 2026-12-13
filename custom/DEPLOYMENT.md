@@ -392,6 +392,24 @@ settings.
   custom.12 needs `--ai-allow-peer` on a wildcard `--ai-listen` (without it,
   only its AI listener stays off). Credentials issued or confirmed by
   custom.13 keep working on custom.12.
+- `v1.6.0-custom.13` → `v1.6.1-custom.1` (new upstream baseline v1.6.1) is a
+  drop-in image change:
+  - Upstream v1.6.1 changes no hub source: dependency updates (`serde_json`
+    1.0.157 with RUSTSEC-2026-0649, -0650 and -0659 fixed; `rusqlite` 0.44
+    with SQLite 3.55.0), the Rust 1.100.1 toolchain, and `install.sh` and
+    `install-hub.sh` for containers without CAP_SYS_ADMIN.
+  - The schema stays 15; nothing migrates. The database file format is
+    unchanged, so custom.13 opens a volume custom.1 has written, and restores
+    its panel backups (tested both ways with the published custom.13 image,
+    `scripts/custom-release-upgrade-test.sh`).
+  - Options, `setting` rows, AI credentials and the 外部接入 behaviour are
+    custom.13's. Credentials keep working across the upgrade and the rollback.
+  - The hub bundles Windows agent 1.3.1.1 and relays Linux 增强版 1.3.1.1
+    (both upstream agent v1.3.1). Nodes keep their agent until updated from
+    the update page; 1.3.0.2 agents keep working.
+- **Rolling back from v1.6.1-custom.1 to v1.6.0-custom.13:** change the image
+  in place. No data change is needed. A panel backup taken on v1.6.1-custom.1
+  restores on custom.13 (voiding AI credentials, as every restore does).
 
 ## Image visibility (first release only)
 

@@ -25,10 +25,10 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 
 | 项目 | 版本 |
 |---|---|
-| 上游基线 | [monitor-probe/monitor v1.6.0](https://github.com/monitor-probe/monitor/releases/tag/v1.6.0)（`c08d61f`，记录在 [`custom/UPSTREAM`](custom/UPSTREAM)） |
-| 当前增强版 | [`custom-v1.6.0.13`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.0.13)，镜像 `ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.13`（amd64、arm64） |
-| 内置 Windows agent | [`custom-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.0.2) |
-| 中转的 Linux 增强版 agent | [`custom-linux-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.0.2) |
+| 上游基线 | [monitor-probe/monitor v1.6.1](https://github.com/monitor-probe/monitor/releases/tag/v1.6.1)（`0d55ea2`，记录在 [`custom/UPSTREAM`](custom/UPSTREAM)） |
+| 当前增强版 | [`custom-v1.6.1.1`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.1)，镜像 `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1`（amd64、arm64） |
+| 内置 Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1) |
+| 中转的 Linux 增强版 agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) |
 
 全部版本见 [Releases](https://github.com/AlanWalkBill123/monitor/releases)，各版本说明在
 [`custom/notes/`](custom/notes/)。
@@ -45,11 +45,11 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 | 币种与成本 | 统一本位币，按 Frankfurter 汇率折算；成本汇总与收支日历 | custom.4 | 生产 |
 | 成本回收 | 每台 VPS 可有多个回收项目，记录收款，收款提醒 | custom.4 | 生产 |
 | 资源分析 | 根据 hub 已存的历史判断资源利用率，给出闲置、紧张等结论 | custom.5 | 生产 |
-| 网络质量分析 | 根据上游已有的 TCP 探测结果，按目标分析延迟、丢包与稳定性 | custom.6 | 生产 |
+| 网络质量分析 | 根据上游已有的 TCP 探测结果，按目标分析延迟、TCP 连接失败率（不等同于丢包）与稳定性 | custom.6 | 生产 |
 | 自动巡检 | 日报、周报，以及持续异常的通知，经现有的 Telegram / Webhook 通道发送；默认关闭 | custom.7 | 生产 |
 | 监听端口可见性 | 「暴露面监控」：已启用采集的节点上正在监听的 TCP 端口和绑定的 UDP 端口，对照已确认的基线记录变化。只是本机观察，不做外部扫描 | custom.8 | 生产 |
-| Agent 版本与安装 | 安装与更新页按 Linux（官方）、Linux 增强版、Windows 分页；增强版一条命令安装，不需要 OpenSSL | custom.9–11 | custom.9 生产；custom.11 的免 OpenSSL 安装为 CI |
-| 外部接入（AI） | 只读 REST API、OpenAPI 与远程 MCP，独立端口，默认关闭 | custom.12–13 | CI |
+| Agent 版本与安装 | 安装与更新页按 Linux（官方）、Linux 增强版、Windows 分页；增强版一条命令安装，不需要 OpenSSL | custom.9–11 | 生产 |
+| 外部接入（AI） | 只读 REST API、OpenAPI 与远程 MCP，独立端口，默认关闭 | custom.12–13 | CI；Grok Bot 已在生产环境用真实流量验证 |
 | 独立凭据与数据权限 | 每个凭据单独限定协议、节点（全部、列表或分组）、数据范围、速率和有效期；可吊销、轮换，有访问日志；敏感范围需单独勾选 | custom.12–13 | CI |
 | 部署灵活性 | 外部接入监听任意地址，不依赖特定的 VPN、防火墙或反向代理；hub 负责认证、权限、限流和日志，网络暴露由部署方负责 | custom.13 | CI |
 
@@ -58,9 +58,9 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 
 ## 上游与增强版对照
 
-对照对象是上游 v1.6.0 的源码，而不是假设上游没有这些功能。
+对照对象是上游 v1.6.1 的源码，而不是假设上游没有这些功能。
 
-| 方面 | 上游 v1.6.0 | 增强版 |
+| 方面 | 上游 v1.6.1 | 增强版 |
 |---|---|---|
 | 实时监控、历史、公开状态页、主题 | ✓ | 不变 |
 | 节点到期日、价格、币种、计费周期、流量配额 | ✓ | 不变 |
@@ -84,10 +84,10 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 外部接入是一个只读的、独立的监听端口，需要启动参数 `--ai-listen` 才会开启，默认关闭，开启后还要在面板中启用。
 每个请求都要凭据，只接受 `Authorization` 请求头。
 
+- **已在生产环境验证：** Grok Bot（静态令牌 MCP，经 HTTPS 反向代理，真实流量）。
 - **已验证（开发环境与 CI）：** Claude Code（远程 MCP，9 个工具全部调用成功）、官方 MCP Python SDK，
   以及经 nginx、Caddy 做 HTTPS 反向代理的访问路径。
-- **未验证：** Grok Bot 与 xAI API 的静态令牌 MCP。已经提供配置说明，但尚未用真实的 xAI 流量测试过。
-  Codex、Grok 命令行客户端以及其他 MCP 客户端也未测试。
+- **未验证：** xAI API 的远程 MCP 工具、Grok 应用、Codex 与 Grok 命令行客户端，以及其他 MCP 客户端。
 - **不支持 OAuth。** 需要 OAuth 的助手（如 ChatGPT 的连接器）目前无法接入，等有实际需求时再评估。
 - **公网访问只接受 HTTPS 反向代理的方式。** 可以使用任何 HTTPS 反向代理或网络方案。
   把明文 HTTP 端口直接暴露到公网是不安全的，它也没有通过本项目的公网暴露评审。
@@ -116,7 +116,7 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 ```yaml
 services:
   monitor:
-    image: ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.13
+    image: ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1
     ports:
       - "28080:28080"
     volumes:
@@ -125,14 +125,14 @@ volumes:
   monitor-data:
 ```
 
-**从官方 v1.6.0 升级，或在增强版之间升级：** 先在面板「数据 → 备份」中备份，并备份数据卷。然后只改
+**从官方 v1.6.1 或 v1.6.0 升级，或在增强版之间升级：** 先在面板「数据 → 备份」中备份，并备份数据卷。然后只改
 `image:` 一行，执行：
 
 ```sh
 docker compose pull monitor && docker compose up -d monitor
 ```
 
-**回滚：** 把 `image:` 改回原来的镜像。回到官方镜像后，增强功能不再可用（数据保留，不会读取），
+**回滚：** 把 `image:` 改回原来的镜像，例如上一个增强版 `v1.6.0-custom.13`。回到官方镜像后，增强功能不再可用（数据保留，不会读取），
 在线节点到期会重新自动顺延。各版本的升级与回滚要点见对应的版本说明。
 
 完整步骤：[`custom/DEPLOYMENT.md`](custom/DEPLOYMENT.md)。Agent 的安装命令请在面板中复制，见
@@ -173,9 +173,9 @@ docker compose pull monitor && docker compose up -d monitor
 
 ## 已知限制
 
-- 目前基于上游 v1.6.0。上游发布新版后，要等同步通过测试并经审批发布，增强版才会跟进。
-- 自动同步还没有处理过真实的上游新版本，目前只用模拟和测试夹具验证过。
-- 外部接入：不支持 OAuth；Grok / xAI 未用真实流量验证；只有经 HTTPS 反向代理时才可以暴露到公网。
+- 目前基于上游 v1.6.1。上游发布新版后，要等同步通过测试并经审批发布，增强版才会跟进。
+- 上游修改工作流文件或出现合并冲突时，自动同步会停下，需要人工集成（v1.6.1 / v1.3.1 就是这样集成的）。
+- 外部接入：不支持 OAuth；xAI API 未验证；只有经 HTTPS 反向代理时才可以暴露到公网。
   外部接入与监控运行在同一进程中，进程崩溃会让监控中断，直到容器重启。
 - 监听端口只是本机观察，不代表公网可达，也不代表不可达。官方 Linux agent 不采集这项数据。
 - Windows agent 尚未验证的环境：Windows Server 2016/2019、桌面版 Windows、物理机，以及 Hyper-V（CI）和 VMware（生产）之外的虚拟化平台。

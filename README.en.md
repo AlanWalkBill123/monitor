@@ -36,10 +36,10 @@ issues here, not upstream.
 
 | Item | Version |
 |---|---|
-| Upstream baseline | [monitor-probe/monitor v1.6.0](https://github.com/monitor-probe/monitor/releases/tag/v1.6.0) (`c08d61f`, recorded in [`custom/UPSTREAM`](custom/UPSTREAM)) |
-| Current enhanced release | [`custom-v1.6.0.13`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.0.13), image `ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.13` (amd64, arm64) |
-| Bundled Windows agent | [`custom-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.0.2) |
-| Relayed Linux enhanced agent | [`custom-linux-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.0.2) |
+| Upstream baseline | [monitor-probe/monitor v1.6.1](https://github.com/monitor-probe/monitor/releases/tag/v1.6.1) (`0d55ea2`, recorded in [`custom/UPSTREAM`](custom/UPSTREAM)) |
+| Current enhanced release | [`custom-v1.6.1.1`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.1), image `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1` (amd64, arm64) |
+| Bundled Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1) |
+| Relayed Linux enhanced agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) |
 
 All versions are on the [Releases](https://github.com/AlanWalkBill123/monitor/releases) page, and the
 notes for each are in [`custom/notes/`](custom/notes/).
@@ -58,11 +58,11 @@ The Verified column uses two values:
 | Currency and cost | A single base currency with Frankfurter exchange rates, cost totals and a cash-flow calendar | custom.4 | Production |
 | Cost recovery | Several recovery projects per VPS, recorded payments and collection reminders | custom.4 | Production |
 | Resource utilization | Conclusions such as idle or constrained, drawn from the history the hub already stores | custom.5 | Production |
-| Network quality | Latency, loss and stability per target, from upstream's existing TCP probe results | custom.6 | Production |
+| Network quality | Latency, TCP connection failure rate (not packet loss) and stability per target, from upstream's existing TCP probe results | custom.6 | Production |
 | Automated inspections | Daily and weekly reports and sustained-anomaly notifications. They are sent through the existing Telegram and Webhook channels and are off by default | custom.7 | Production |
 | Listening-port visibility | Shows the listening TCP and bound UDP ports on nodes that opted in, with changes tracked against an accepted baseline. These are local observations only, with no external scanning | custom.8 | Production |
-| Agent editions and install | Separate install and update tabs for Linux (official), Linux enhanced and Windows. The enhanced edition installs with one command that needs no OpenSSL | custom.9–11 | custom.9 in production. The OpenSSL-free install (custom.11) in CI only |
-| External access (AI) | Read-only REST API, OpenAPI and remote MCP on a separate listener that is off by default | custom.12–13 | CI |
+| Agent editions and install | Separate install and update tabs for Linux (official), Linux enhanced and Windows. The enhanced edition installs with one command that needs no OpenSSL | custom.9–11 | Production |
+| External access (AI) | Read-only REST API, OpenAPI and remote MCP on a separate listener that is off by default | custom.12–13 | CI; Grok Bot verified in production with real traffic |
 | Independent credentials and data permissions | Each credential has its own protocols, nodes (all, a list or groups), data scopes, rate limit and expiry. Credentials can be revoked and rotated, and every use is in an access log. Sensitive scopes are opt-in | custom.12–13 | CI |
 | Deployment flexibility | External access listens on any address and needs no particular VPN, firewall or reverse proxy. The hub handles authentication, permissions, limits and logging; network exposure is the operator's choice | custom.13 | CI |
 
@@ -72,9 +72,9 @@ Feature documentation: [assets](custom/ASSETS.md) · [resource analysis](custom/
 
 ## Upstream versus enhanced
 
-This comparison was checked against the upstream v1.6.0 source, not assumed.
+This comparison was checked against the upstream v1.6.1 source, not assumed.
 
-| Area | Upstream v1.6.0 | Enhanced |
+| Area | Upstream v1.6.1 | Enhanced |
 |---|---|---|
 | Real-time monitoring, history, public status page, themes | ✓ | Unchanged |
 | Node expiry date, price, currency, billing cycle, traffic quota | ✓ | Unchanged |
@@ -100,12 +100,13 @@ External access is a read-only, separate listener:
 - Every request needs a credential, accepted only in the `Authorization` header.
 
 Integration status:
+- **Verified in production:** Grok Bot (static-token MCP through an HTTPS reverse proxy, real traffic).
 - **Verified (development and CI):**
   - Claude Code (remote MCP, all nine tools called successfully);
   - the official MCP Python SDK;
   - access through an HTTPS reverse proxy, with nginx and Caddy.
 - **Not verified:**
-  - Grok Bot and the xAI API (static-token MCP). Setup instructions are documented, but they have not been tested with real xAI traffic.
+  - The xAI API's remote MCP tool and the Grok app.
   - The Codex and Grok command-line clients, and other MCP clients.
 - **OAuth is not supported.** Assistants that require OAuth (such as ChatGPT connectors) cannot connect
   today. OAuth will be considered when there is an actual requirement.
@@ -138,7 +139,7 @@ Compose (first sign-in, `--site`, reverse proxy), using the enhanced image:
 ```yaml
 services:
   monitor:
-    image: ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.13
+    image: ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1
     ports:
       - "28080:28080"
     volumes:
@@ -147,7 +148,7 @@ volumes:
   monitor-data:
 ```
 
-**Upgrade from official v1.6.0, or between enhanced releases:**
+**Upgrade from official v1.6.1 or v1.6.0, or between enhanced releases:**
 1. Back up in the panel (数据 → 备份), and back up the volume.
 2. Change only the `image:` line.
 3. Run:
@@ -155,7 +156,8 @@ volumes:
    docker compose pull monitor && docker compose up -d monitor
    ```
 
-**Roll back:** put the previous `image:` line back. On an official image:
+**Roll back:** put the previous `image:` line back, for example the previous enhanced release
+`v1.6.0-custom.13`. On an official image:
 - the enhanced features are unavailable; their data is kept but not read;
 - the expiry dates of online nodes are extended automatically again.
 
@@ -208,13 +210,13 @@ Procedures: [`custom/MAINTENANCE.md`](custom/MAINTENANCE.md). Routine schedule:
 
 ## Known limitations
 
-- The fork is based on upstream v1.6.0. A new upstream release reaches this fork only after its sync
+- The fork is based on upstream v1.6.1. A new upstream release reaches this fork only after its sync
   passes the tests and a release is approved.
-- The automated sync has not yet handled a real upstream release; it was verified with simulations and
-  test fixtures.
+- The automated sync stops when upstream changes its workflows or a merge conflicts; such releases are
+  integrated by hand (as v1.6.1 and v1.3.1 were).
 - External access:
   - no OAuth;
-  - Grok and xAI are not verified with real traffic;
+  - the xAI API is not verified;
   - public exposure only through an HTTPS reverse proxy;
   - it shares the hub's process, so a crash interrupts monitoring until the container restarts.
 - Listening ports are local observations. They prove neither public reachability nor unreachability.

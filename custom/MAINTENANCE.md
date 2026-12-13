@@ -8,7 +8,7 @@ own specifics. Project status, open issues and the maintenance schedule:
 |---|---|---|
 | Fork | AlanWalkBill123/monitor | AlanWalkBill123/agent |
 | Upstream | monitor-probe/monitor | monitor-probe/agent |
-| Integrated upstream baseline | `custom/UPSTREAM` (v1.6.0) | `custom/UPSTREAM` (v1.3.0) |
+| Integrated upstream baseline | `custom/UPSTREAM` (v1.6.1) | `custom/UPSTREAM` (v1.3.1) |
 | What the fork adds | dashboard and renewals, Windows install, asset management and cost recovery, resource and network analysis, inspections, exposure monitoring, agent editions, 外部接入 (`AGENTS.md`, "Scope of the fork") | the native Windows agent (`src/windows/`), exposure collection, the custom Linux edition |
 | What it releases | `custom-vX.Y.Z.N` + `ghcr.io/alanwalkbill123/monitor:vX.Y.Z-custom.N` | `custom-vX.Y.Z.N` (Windows exe) and `custom-linux-vX.Y.Z.N` (custom Linux edition, signed offline); the official Linux agent is never republished |
 
@@ -322,6 +322,9 @@ Both repositories:
    environment. Review the run, then approve.
 4. Hub: check the release, the image digest and anonymous pulls
    (`docker pull ghcr.io/alanwalkbill123/monitor:vX.Y.Z-custom.N`).
+5. Hub: on a branch, set `PREVIOUS` in `.github/workflows/custom-build.yml`
+   to the new release's image index digest, so the next candidate is tested
+   as an upgrade from it.
 
 Agent first, if both are being released; see above.
 
@@ -416,9 +419,8 @@ Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
 
 ## Known limitations
 
-- **No live upstream integration yet.** Upstream has published no release since
-  the fork, so integration was tested with local fixtures and labelled
-  simulations only.
+- **One live upstream integration so far** (hub v1.6.1, agent v1.3.1, on
+  2026-12-13; below). Both runs stopped for a person, as designed.
 - **Cross-repository tests are manual.** An agent candidate's hub e2e must be
   dispatched by hand (one click).
 - **Workflow and conflict cases are manual.** Upstream workflow changes and
@@ -429,12 +431,45 @@ Production upgrade and rollback are in `custom/DEPLOYMENT.md`. In short:
   workflow runs hold the test artifacts. It does not build release artifacts;
   `custom-release` does that at release time.
 
-## Pending for the next agent release
+## First live integration: hub v1.6.1, agent v1.3.1 (2026-12-13)
 
-Recorded at custom-v1.6.0.10 (2026-12-10). Neither justifies an agent release
-on its own; fold both into the next one, which needs the owner's signature as
-always. Then update `custom-linux-bootstrap.sh` here if the bootstrap changes
-(see "One command" above).
+Both `custom-upstream-sync` runs (dispatched, before the daily schedule)
+stopped and pushed nothing: the agent on a `Cargo.toml` conflict, both on
+upstream workflow changes. Integrated by hand on `sync/v1.6.1-v1.3.1` in
+both repositories. What to expect again:
+
+- **One branch name in both repositories.** The hub's custom-ci builds the
+  agent branch of the same name (else `custom`). Integrating both upstreams
+  at once, push both candidates under one name, or the hub tests the old
+  agent.
+- **Agent `Cargo.toml`.** The fork's feature and Windows dependency block
+  sits right after upstream's last dependency line: a bump of that line
+  conflicts. Keep both.
+- **Merged `Cargo.lock` (hub).** It may be left referring to versions
+  upstream removed (rmcp's `rand`, `getrandom` here). Let cargo repair it
+  (`cargo metadata` without `--locked`) and review that no new version enters.
+- **`rust-toolchain.toml`** (from v1.6.1 / v1.3.1) pins Rust. The custom
+  workflows install that toolchain (`rustup toolchain install`) and add
+  targets to it, as upstream's do; never install `stable` beside it.
+- **Unused dependencies are denied** (`[lints.cargo]`, upstream). Upstream
+  dependencies that only Linux code uses are named in
+  `src/windows/mod.rs` (`use … as _;`) rather than moved in `Cargo.toml`.
+- **`install.sh` changes** reach the custom Linux edition only through a new
+  signed release: re-embed (agent `embed-official.sh`) and check the
+  installer's own assumptions about the official unit (`check_hardening`:
+  v1.6.1 leaves out seccomp directives where systemd lacks CAP_SYS_ADMIN).
+- **Tests that name releases.** `custom-docker-test.sh` follows upstream's
+  latest official agent (what the hub relays); `custom-build` tests an
+  upgrade from the previous custom release by digest (`PREVIOUS`, see
+  "Releases").
+
+## Resolved in agent 1.3.1.1
+
+Recorded at custom-v1.6.0.10 (2026-12-10), fixed on the v1.3.1 sync branch:
+item 1 in `install-custom.sh` (status read after the change), item 2 in the
+agent's `custom/LINUX.md` ("Two ways to install"). The bootstrap's header is
+left as it is: it remains true for the bootstrap, and any change to the file
+would change the SHA-256 owners have recorded.
 
 1. **The installer's closing status block describes the machine as it was
    before the change.** The signed 1.3.0.2 `install-custom.sh` prints it from

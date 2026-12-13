@@ -15,13 +15,14 @@ This page is the entry point. The procedures themselves stay in:
 
 | Component | Current release | Base |
 |---|---|---|
-| Hub | [`custom-v1.6.0.13`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.0.13) (commit `945d817`), image `ghcr.io/alanwalkbill123/monitor:v1.6.0-custom.13` | upstream hub v1.6.0 |
-| Windows agent | [`custom-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.0.2), bundled in hub custom.8–13 | upstream agent v1.3.0 |
-| Linux enhanced agent | [`custom-linux-v1.3.0.2`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.0.2) (commit `cf4653a`, key `c826f2eb00a37af9`), pinned in hub custom.9–13 | upstream agent v1.3.0 |
-| Official Linux agent | upstream v1.3.0, unchanged, relayed by the hub | — |
+| Hub | [`custom-v1.6.1.1`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.1), image `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1` | upstream hub v1.6.1 |
+| Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1), bundled in hub v1.6.1-custom.1 | upstream agent v1.3.1 |
+| Linux enhanced agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) (key `c826f2eb00a37af9`), pinned in hub v1.6.1-custom.1 | upstream agent v1.3.1 |
+| Official Linux agent | upstream v1.3.1, unchanged, relayed by the hub | — |
 
-`main` in both forks equals the upstream release tag it mirrors (v1.6.0 / v1.3.0). That is the latest
-upstream release; upstream's later commits on its `main` are unreleased.
+The previous set (hub `custom-v1.6.0.13`, agents `custom-v1.3.0.2` and `custom-linux-v1.3.0.2`, on
+upstream v1.6.0 / v1.3.0) stays published and is the rollback target. `main` in both forks mirrors the
+upstream release tag (v1.6.1 / v1.3.1).
 
 ## 2. Completed phases and how they were verified
 
@@ -39,67 +40,49 @@ automated tests and in development only.
 | 11 | Exposure (listening-port) monitoring; Linux enhanced edition; Windows 1.3.0.2 | agent custom-linux-v1.3.0.1, custom-v1.3.0.2; hub custom.8 | Production (one Debian 13 node, one Windows node) |
 | 11.1 | Agent edition tabs, install, switch and update lifecycle | agent custom-linux-v1.3.0.2, hub custom.9 | Production (acceptance led to 11.1.1) |
 | 11.1.1 | One-command Linux enhanced install | hub custom.10 | Production attempt failed on Ubuntu 20.04 (OpenSSL 1.1), fixed by 11.1.2 |
-| 11.1.2 | One-command install without OpenSSL | hub custom.11 | CI (9-platform matrix); production acceptance not recorded |
+| 11.1.2 | One-command install without OpenSSL | hub custom.11 | Production (owner-confirmed one-command install); CI 9-platform matrix |
 | 12 | External access: REST, OpenAPI, MCP, credentials, scopes, access log | hub custom.12 | CI, plus Claude Code and the MCP Python SDK in development; production acceptance not recorded |
-| 12 (decoupling) | Network-neutral listener, static-token MCP, public-exposure review (gate G-P) | hub custom.13 | CI; production acceptance not recorded; Grok and xAI not tested |
+| 12 (decoupling) | Network-neutral listener, static-token MCP, public-exposure review (gate G-P) | hub custom.13 | CI; Grok Bot verified in production with real traffic (owner-confirmed); the full Stage A/B checklists are not recorded; the xAI API is not tested |
+| Maintenance 1 | Upstream hub v1.6.1 and agent v1.3.1 (serde_json advisories fixed, rusqlite 0.44, Rust 1.100.1); installer status and sandbox rule; one-command docs | hub v1.6.1-custom.1, agents 1.3.1.1 | CI; see the release notes |
 
 Not repeated at closeout: benchmarks and security tests. Their results are in the release notes and
 in `AI.md`, "公网暴露评审".
 
 ## 3. Open issues by priority
 
+### Resolved in the first maintenance cycle (2026-12-13)
+
+- **serde_json advisories** (RUSTSEC-2026-0649, -0650, -0659): upstream v1.6.1 and v1.3.1 ship
+  `serde_json` 1.0.157, integrated instead of a fork-only patch. Fixed in the source of hub
+  v1.6.1-custom.1 and agents 1.3.1.1; it reaches a node or a hub only when those are released and
+  deployed. Earlier releases stay affected. From v1.6.1 upstream's `audit` warns, instead of failing,
+  about an advisory that is fixed on the default branch but still in the latest release.
+- **Upstream sync with workflow changes, a toolchain pin and the unused-dependency rule**: integrated by
+  hand (`MAINTENANCE.md`, "First live integration").
+- **Installer status block and the one-command documentation**: fixed in Linux enhanced 1.3.1.1.
+- **The stale "Draft" line** on the `custom-linux-v1.3.0.2` release page: removed, assets untouched.
+- **Production acceptance**: recorded as the owner confirmed it (above).
+
 ### P1: needs a decision soon
 
-1. **Dependency advisories in shipped releases.** The scheduled `audit` workflow has failed daily in
-   both forks since 2026-12-07 (agent) and 2026-12-09 (hub). It reports `serde_json` 1.0.154,
-   RUSTSEC-2026-0649, -0650 and -0659, one of them a stack overflow when parsing untrusted input. Every
-   current hub and agent release ships 1.0.154, as do upstream v1.6.0 and v1.3.0. Upstream fixed it on
-   its `main` (#227), which is not released yet. The options are:
-   - wait for the upstream release and integrate it through the sync;
-   - make a fork-only `Cargo.lock` update and release it (hub custom.14 and new agent builds, the Linux
-     one signed offline).
-
-   Either way, the hub process uses `panic = "abort"`.
-2. **Production acceptance of hub custom.11–13 is not recorded.** Before declaring them production
-   verified, complete the checklists in each release's production procedure (custom.13: Stage A, and
-   Stage B if external access is used).
-3. **The next upstream release will not integrate automatically.** Upstream's unreleased changes:
-   - edit `.github/workflows/` (the sync stops for manual integration);
-   - add `rust-toolchain.toml`, pinning Rust 1.100.1 (check the fork's MSVC, musl and `cross` builds
-     with it);
-   - deny unused dependencies in `Cargo.toml` (check the fork's feature- and target-specific
-     dependencies);
-   - change `install.sh` and `install-hub.sh`. The Linux enhanced installer embeds `install.sh`, so a
-     new signed Linux enhanced release follows (re-embed, sign offline, publish).
-
-   Follow `MAINTENANCE.md`, "Resolving a synchronization conflict" and "Upstream workflow changes".
-
-### P2: fold into the next agent release
-
-4. The signed 1.3.0.2 installer's closing status block shows the machine as it was before the change.
-   This is cosmetic. See `MAINTENANCE.md`, "Pending for the next agent release".
-5. Agent `custom/LINUX.md` and the bootstrap header still describe only the data-line flow, not the
-   hub's one command.
-6. The published `custom-linux-v1.3.0.2` release page still begins its notes with "Draft, not yet
-   released". The repository copy is corrected. Editing the published release text needs the owner's
-   approval.
+None open.
 
 ### P3: known limitations, act if they matter
 
-7. Upstream's Linux commands leave the hub address unquoted. This is hardening, not exploitable from
+1. Upstream's Linux commands leave the hub address unquoted. This is hardening, not exploitable from
    outside; best reported upstream. See `MAINTENANCE.md`.
-8. Windows agent not verified on:
+2. Windows agent not verified on:
    - Windows Server 2016/2019, client Windows and physical machines;
    - hypervisors other than Hyper-V (CI) and VMware (production).
 
    Also not verified: persistence across a reboot on a real VPS, and the hub's booked traffic total.
-9. External access:
+3. External access:
    - distributed slow clients can deny the AI listener (never monitoring);
    - it shares the hub process;
-   - Grok and xAI are untested;
+   - the xAI API and the Grok app are untested (Grok Bot is verified);
    - snapshot rollbacks revive old credentials until 全部作废.
-10. Cross-repository tests (an agent candidate against the hub) are dispatched by hand.
-11. GitHub can silently switch off a fork's workflows. Only the run history shows it.
+4. Cross-repository tests (an agent candidate against the hub) are dispatched by hand.
+5. GitHub can silently switch off a fork's workflows. Only the run history shows it.
 
 ### Optional future features (not planned)
 
