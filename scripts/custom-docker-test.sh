@@ -21,8 +21,10 @@
 set -euo pipefail
 
 IMAGE=$1
-OFFICIAL=${2:-ghcr.io/monitor-probe/monitor:1.6.0}
-AGENT_RELEASE=https://github.com/monitor-probe/agent/releases/download/v1.3.0
+OFFICIAL=${2:-ghcr.io/monitor-probe/monitor:1.6.1}
+# The hub relays upstream's latest official agent (src/main.rs), so the test
+# compares with that release, whichever version it is.
+AGENT_RELEASE=https://github.com/monitor-probe/agent/releases/latest/download
 # The runner's own architecture: x86_64, or aarch64 on an arm64 runner.
 ARCH=$(uname -m)
 ASSET=monitor-agent-$ARCH-unknown-linux-musl
@@ -129,7 +131,7 @@ AGENT_PID=$!
 wait_for "the official agent on the official hub" online
 state() { call "$URL/api/nodes" | jq -c '[.nodes[] | {name, expires_at, billing_cycle, price, currency}] | sort_by(.name)'; }
 BEFORE=$(state)
-pass "official image $OFFICIAL with official agent v1.3.0"
+pass "official image $OFFICIAL with the latest official agent"
 
 # ---- 2. consistent backup: stopped, then the volume copied ----
 compose "$OFFICIAL" stop >/dev/null
@@ -150,7 +152,7 @@ pass "same password signs in on $IMAGE"
 pass "nodes, settings and notification config preserved"
 
 wait_for "the agent to reconnect to $IMAGE" online
-pass "official agent v1.3.0 reconnected"
+pass "the official agent reconnected"
 
 # Panel assets: the fork's pages are in the embedded bundle.
 [ "$(curl -s -o /dev/null -w '%{redirect_url}' "$URL/admin")" = "$URL/admin/overview" ] || fail "/admin landing"
