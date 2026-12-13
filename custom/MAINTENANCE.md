@@ -1,15 +1,16 @@
 # Enhanced Monitor: maintenance guide
 
 This covers both forks. The agent fork's `custom/MAINTENANCE.md` holds its
-own specifics.
+own specifics. Project status, open issues and the maintenance schedule:
+`custom/HANDOVER.md`.
 
 | | Hub | Agent |
 |---|---|---|
 | Fork | AlanWalkBill123/monitor | AlanWalkBill123/agent |
 | Upstream | monitor-probe/monitor | monitor-probe/agent |
 | Integrated upstream baseline | `custom/UPSTREAM` (v1.6.0) | `custom/UPSTREAM` (v1.3.0) |
-| What the fork adds | dashboard and renewals, 已过期 filter, auto-renew switch, overdue digest, Windows install/update/uninstall, the bundled Windows agent | the native Windows agent (`src/windows/`) |
-| What it releases | `custom-vX.Y.Z.N` + `ghcr.io/alanwalkbill123/monitor:vX.Y.Z-custom.N` | `custom-vX.Y.Z.N`: the Windows exe only (Linux uses the official signed agent) |
+| What the fork adds | dashboard and renewals, Windows install, asset management and cost recovery, resource and network analysis, inspections, exposure monitoring, agent editions, 外部接入 (`AGENTS.md`, "Scope of the fork") | the native Windows agent (`src/windows/`), exposure collection, the custom Linux edition |
+| What it releases | `custom-vX.Y.Z.N` + `ghcr.io/alanwalkbill123/monitor:vX.Y.Z-custom.N` | `custom-vX.Y.Z.N` (Windows exe) and `custom-linux-vX.Y.Z.N` (custom Linux edition, signed offline); the official Linux agent is never republished |
 
 ## Branches
 
@@ -111,6 +112,8 @@ git merge --no-ff FETCH_HEAD -m "sync: merge upstream v1.7.0 (<commit>)"
 # resolve the listed files, keeping both upstream's change and ours:
 #   fork-only code lives in new files; in upstream files, re-apply our small
 #   hunks ("Enhanced fork" comments mark them)
+#   README.md and README.en.md are the fork's own: keep ours, and update
+#   their upstream comparison if upstream added features
 git add -A && git commit
 # record the baseline (and, in the agent, set WINDOWS_REVISION and the
 # AGENT_VERSION concat back to "1" if Cargo's version changed):

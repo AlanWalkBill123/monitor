@@ -1,7 +1,6 @@
 # Network analysis (Phase 9)
 
-Status: implemented on `feat/network-analysis`, waiting for review.
-Proposed release: `custom-v1.6.0.6` / `v1.6.0-custom.6`.
+Status: released in `custom-v1.6.0.6` / `v1.6.0-custom.6`.
 
 网络分析 (`/admin/network`, admin only) draws conclusions from the TCP probe
 results the hub already stores, one probe target at a time. No latency

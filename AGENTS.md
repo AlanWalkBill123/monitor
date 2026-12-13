@@ -167,7 +167,8 @@ Only these features exist on top of upstream:
       `ai:stats`; admin API `/api/ai-admin/*` on the main router only.
 
     Network exposure (firewalls, VPNs, proxies, TLS) is the operator's: the
-    hub assumes none and configures none. OAuth is custom.14. Design,
+    hub assumes none and configures none. OAuth is deferred until there is an actual
+    requirement; do not implement it without the owner's decision. Design,
     deployment scenarios and the exposure review: `custom/AI.md`; optional
     examples (firewall rule, nginx, Caddy): `custom/examples/`.
 

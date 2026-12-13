@@ -3,10 +3,10 @@
 Status:
 - Phase 7 was released in custom-v1.6.0.3.
 - Phase 7.1 (unified currency, recovery projects, payments, collection
-  reminders, cash-flow calendar; §12–§18) is implemented on
-  `feat/recovery-projects` and waiting for review.
-- Phases 8–10 below are design only. The future service inventory is designed
-  in `custom/INVENTORY.md`.
+  reminders, cash-flow calendar; §12–§18) was released in custom-v1.6.0.4.
+- Phases 8–10 were released in custom-v1.6.0.5–7; their own documents
+  (`ANALYSIS.md`, `NETWORK.md`, `INSPECT.md`) supersede the roadmap below.
+  The future service inventory is designed in `custom/INVENTORY.md`.
 
 Sections 3–7 describe Phase 7 as released. Where Phase 7.1 changed it, §12–§18
 say so.

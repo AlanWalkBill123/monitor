@@ -8,7 +8,8 @@ custom.13 makes the listener **network-neutral**: it binds whatever address
 the administrator names and assumes no VPN, firewall, proxy or interface.
 Static credentials work wherever the operator deploys it, including through an
 HTTPS reverse proxy for assistants in a vendor's cloud (Grok Bot, the xAI
-API). OAuth (ChatGPT, dots, Muse, the Grok app) is custom.14. Design and
+API). OAuth (ChatGPT, dots, Muse, the Grok app) is deferred until there is an
+actual requirement; nothing of it is implemented. Design and
 decisions: `reviews/phase12/DESIGN.md`, `DECOUPLING.md` and `reviews/custom13/`
 (owner's review folders, outside this repository).
 

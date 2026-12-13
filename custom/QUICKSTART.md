@@ -1,5 +1,7 @@
 # Maintenance quick start (read this first, months later)
 
+Project status, open issues and the maintenance schedule: `custom/HANDOVER.md`.
+
 **What runs by itself:** every day, `custom-upstream-sync` in both forks checks
 for a new official release. It integrates the release on a `sync/…` branch and
 tests it. It never releases or deploys. Its outcome shows up in three places:

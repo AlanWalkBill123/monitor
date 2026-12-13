@@ -1,7 +1,6 @@
 # Resource analysis (Phase 8)
 
-Status: implemented on `feat/resource-analysis`, waiting for review.
-Proposed release: `custom-v1.6.0.5` / `v1.6.0-custom.5`.
+Status: released in `custom-v1.6.0.5` / `v1.6.0-custom.5`.
 
 资源分析 (`/admin/analysis`, admin only) is a decision-support page. It draws
 conclusions from the history the hub already stores. It draws no time series:
