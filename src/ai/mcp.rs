@@ -143,7 +143,7 @@ const TOOLS: [Spec; 9] = [
         name: "get_exposure",
         scope: Scope::Exposure,
         title: "Local listeners (exposure)",
-        description: "Listening TCP and bound UDP sockets the agents observed, against the accepted baseline, and recorded changes. These are local observations, not confirmed public exposure; nodes without collection read not_collected, never 'no listeners'.",
+        description: "Listening TCP and bound UDP sockets the agents observed, against the accepted baseline, and recorded changes. These are local observations, not confirmed public exposure; nodes without collection read not_collected, never 'no listeners'. service_hint is a port-based guess, never an observed process.",
         schema: || {
             object(json!({
                 "node_id": node_id(),

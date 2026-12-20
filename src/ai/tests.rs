@@ -1059,6 +1059,18 @@ async fn missing_data_is_never_zero_or_healthy() {
         e["nodes"].as_array().unwrap().iter().map(|n| (n["id"].as_i64().unwrap(), n)).collect();
     assert_eq!(by[&h.web]["state"], "ok");
     assert_eq!(by[&h.web]["reachability"], "not_assessed");
+    // Exposure UX v2, additive: the observed family and a port-based hint
+    // that says it is one; the custom.8 fields and counts are unchanged.
+    let l443 = by[&h.web]["listeners"].as_array().unwrap().iter().find(|l| l["port"] == 443).unwrap();
+    assert_eq!(l443["address_family"], "ipv4");
+    assert_eq!(l443["service_hint"]["name"], "HTTPS");
+    assert_eq!(l443["service_hint"]["basis"], "port", "a guess from the port, never an observed process");
+    assert_eq!(l443["in_baseline"], true);
+    assert!(l443.get("process").is_none());
+    let l8443 = by[&h.web]["listeners"].as_array().unwrap().iter().find(|l| l["port"] == 8443).unwrap();
+    assert!(l8443["address"].is_string(), "addresses as granted (this credential holds monitor.addresses)");
+    assert_eq!(by[&h.web]["counts"]["unexpected"], 0, "8443 is not confirmed: the counts keep their meaning");
+    assert_eq!(by[&h.web]["counts"]["attention"], 0);
     assert_eq!(by[&h.never]["state"], "not_collected");
     assert!(by[&h.never]["listeners"].is_null() || by[&h.never].get("listeners").is_none());
     // db1 is offline: its old endpoints are not presented as current.

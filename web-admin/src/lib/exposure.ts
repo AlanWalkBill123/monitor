@@ -10,9 +10,15 @@ export type Change = {
   delivery: string; deliveries: Delivery[]
 }
 export type HistoryRow = { key: string; change: Change; text: string }
-export type Counts = { current: number; unexpected: number; pending: number; missing: number; baseline: number; missing_required: number }
+export type Counts = {
+  current: number; unexpected: number; pending: number; missing: number; baseline: number; missing_required: number
+  // Exposure UX v2: `attention` = `unexpected` + `unexpected_ephemeral` (ephemeral-range UDP that stayed).
+  attention?: number; unexpected_ephemeral?: number
+}
+/** The hub's port-based suggestion (src/exposure/ident.rs): never an observed process. */
+export type Hint = { name: string; group: string; certainty: "suggested" | "candidate"; basis: string }
 export type NodeRow = {
-  id: number; name: string; os: string; agent_version: string; online: boolean; known: boolean
+  id: number; name: string; group?: string; os: string; agent_version: string; online: boolean; known: boolean
   edition: string; supported: boolean; enabled: boolean; state: string; at: number; received: number
   status: string; reason: string; reviewed: boolean; initialized: boolean; counts: Counts
 }
@@ -20,14 +26,16 @@ export type Config = {
   enabled: boolean; new_tcp: boolean; new_udp: boolean; broadened: boolean; gone: boolean; required_gone: boolean
   cooldown_hours: number; retention_days: number; channels: string[]
 }
-export type Overview = { nodes: NodeRow[]; config: Config; now: number; stale_after: number }
+export type Overview = { nodes: NodeRow[]; config: Config; view?: import("./exposureGroups.ts").ViewPrefs; now: number; stale_after: number }
 export type EndpointRow = {
   key: string; proto: string; addr: string; port: number; sockets: number; eph: boolean; class: string
   expected: boolean; required: boolean; confirmed: boolean; streak: number; need: number
+  family: string; service: Hint | null
 }
 export type BaselineRow = {
   key: string; proto: string; addr: string; port: number; class: string; note: string; required: boolean
   since: number; by: string; present: boolean; confirmed: boolean; missing: number
+  family: string; service: Hint | null
 }
 export type Detail = {
   node: { id: number; name: string; os: string; kernel: string; agent_version: string; online: boolean }
@@ -37,9 +45,20 @@ export type Detail = {
     status: string; reason: string; scope: string; check: string; sources: [string, string][]; truncated: boolean
     rows: number; cost_us: number; eph: [number, number]; collections: number; initialized: boolean
   }
-  reviewed: boolean; counts: Counts; endpoints: EndpointRow[]; baseline: BaselineRow[]
+  reviewed: boolean; rev: string; counts: Counts; endpoints: EndpointRow[]; baseline: BaselineRow[]
   pending_gone: Record<string, number>; history: HistoryRow[]; now: number; stale_after: number
 }
+
+export type Member = { key: string; at: number; kind: string; endpoint: string; delivery: string; text: string }
+/** One entry of `GET /api/exposure/{id}/timeline` (src/exposure/timeline.rs). */
+export type TimelineEntry =
+  | { type: "event"; key: string; change: Change; text: string }
+  | {
+    type: "churn"; endpoint: string; proto: string; addr: string; port: number; class: string; expected: boolean
+    first: number; last: number; count: number; appeared: number; disappeared: number; deliveries: Record<string, number>; members: Member[]
+  }
+  | { type: "batch"; kind: string; at: number; count: number; members: Member[] }
+export type Timeline = { entries: TimelineEntry[]; read: number; next_cursor: string | null }
 
 /** Each state with its label, its tone, and whether what is shown can be relied on as current. */
 export const STATE: Record<string, { label: string; tone: string; hint: string }> = {

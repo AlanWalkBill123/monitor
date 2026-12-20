@@ -141,6 +141,13 @@ Only these features exist on top of upstream:
      The update commands never switch editions. Fresh Windows installs
      switch collection on; every other install and update keeps the node's
      setting.
+   - Exposure UX v2: an action-first overview, node tabs (当前观测, 预期基线,
+     变化记录), IPv4 / IPv6 labels and safe grouping, port-based service
+     suggestions (`src/exposure/ident.rs`, never shown as observed), batch
+     baseline edits guarded by the baseline revision (`if_rev`), a paged and
+     folded history (`src/exposure/timeline.rs`), display preferences in
+     `exposure_view` (display only). Panel: `pages/ExposureNode.tsx`,
+     `lib/exposureGroups.ts`.
 
    Admin-only, off by default, nothing in `NodeView`. Design:
    `custom/EXPOSURE.md`; the edition and its trust chain: agent repository,

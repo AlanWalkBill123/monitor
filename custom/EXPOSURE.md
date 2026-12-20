@@ -189,12 +189,117 @@ Measured in Phase 11 (review report for details):
   ~0.45 kB `fresh` every 15 minutes (~43 kB a day per node).
 - Hub: a maximal snapshot is parsed, applied and stored in 5–8 ms.
 
+## Exposure UX v2 (custom-v1.6.1.2)
+
+An exception-driven page on the same data. Hub only: agents, protocol,
+collection, confirmation and storage are unchanged.
+
+**What is kept apart.** Raw observations (stored as before), presentation
+(sections, grouping, folding: panel only), service suggestions (hub, by
+port), baseline trust (administrator only), notification (the policy below)
+and reachability (never assessed). A folded endpoint is not trusted; a
+suggested system service is not safe; a suppressed notice is still recorded.
+
+**Overview.** Tiles for collection coverage, complete and fresh collections,
+confirmed unexpected endpoints, missing required endpoints (only from a
+complete collection), baselines to review, and collection problems. Nodes
+sort by anomaly, missing required, review, collection problem, normal;
+filters by name, group, system, collection state and concern. Nodes without
+collection fold into their own list, never "0 ports".
+
+**Node.** A header (system, agent, state, last collection, counts) with the
+diagnostics folded, a banner for missing required endpoints, and three tabs:
+
+- **当前观测**, in one section each: 需要关注 (confirmed, not in the baseline,
+  not loopback-only), 待确认与临时端点, 业务与敏感服务, 内网与组网, 常见系统服务
+  (folded), 链路本地 and 仅本机 (folded by preference). Filters by protocol,
+  family, scope, identification and baseline status; 全部原始端点 lists every
+  raw endpoint.
+- **预期基线**: missing required first, then present, then absent non-required
+  (folded by preference). Selection by row, group or category; batch 标为必需,
+  取消必需, 应用推荐备注, 移出基线, each with a preview of every raw endpoint
+  affected and how many are required. 标记已审核 stays a separate, explicit act.
+- **变化记录**: paged (`GET /api/exposure/{id}/timeline?cursor=&limit=&fold=`,
+  300 rows a page, at most 1,000), folded for reading (below).
+
+**IPv4 / IPv6.** Every row says IPv4, IPv6 or IPv4 + IPv6: the observed socket
+families, not reachability (an IPv6 wildcard socket may also accept IPv4).
+Rows merge only when protocol, port, scope class and suggested service agree
+(`0.0.0.0:443` with `[::]:443`; never `127.0.0.1:53` with `[::]:53`, never two
+scopes). A merged row expands to its raw endpoints, each with its own
+baseline, confirmation and required status; a row with one unexpected member
+sits under 需要关注 and names that member's family.
+
+**Suggestions** (`src/exposure/ident.rs`): a fixed table by system, protocol,
+port and address, e.g. SSH, DNS, the systemd-resolved stub (127.0.0.53/54),
+Chrony's loopback control port, DHCP/DHCPv6 clients, STUN, "WireGuard 兼容"
+(never a product), an overlay DNS candidate; on Windows RPC 135, NetBIOS, SMB,
+IPsec, SSDP, WS-Discovery, CDP, Delivery Optimization, WinRM, RDP, and dynamic
+RPC only as a *candidate* for TCP 49664–49679 on a wildcard address. Shown as
+推测 or 候选, never as an observed process; remote administration, file
+sharing, databases and mail relays are `sensitive` and stay listed. Notes are
+written only on request, and an existing note only when overwriting is chosen.
+The service inventory (name and note, no port) gives no reliable association,
+so none is made.
+
+**Batch safety.** `POST /api/exposure/{id}/baseline` takes `if_rev`, the
+baseline revision the page showed (`rev`); a changed baseline answers 409 and
+applies nothing. A note for an endpoint outside the baseline refuses the whole
+edit. Edits are recorded as before (accepted, removed, required, not_required).
+
+**History folding** (`src/exposure/timeline.rs`, display only). `returned`,
+`gone` and `new_loopback` of one exact endpoint of one node fold into one
+entry with first and last time, appearances, disappearances, delivery counts
+and every original row (up to 200 listed). Never folded: new listeners,
+broadenings, rebindings, required endpoints, anything a notice went (or was to
+go) out for, the initial baseline, scope and switch changes. One administrator
+action (one kind, one timestamp) reads as one batch. Folding is per page.
+
+**Counts.** `summary` adds `unexpected_ephemeral` (ephemeral-range UDP that
+stayed through four collections, outside the baseline) and `attention`
+(`unexpected` + that); `unexpected` keeps its meaning for existing readers.
+
+**Notices.** The loopback policy was already the fixed one above: ordinary
+loopback appearances and disappearances are recorded only; a required one's
+disappearance is notified when chosen; a loopback service that listens wider
+is a broadening or a new endpoint. One correction (§ Confirmation table): a
+binding is `rebound` only when the earlier binding of its *family* is gone
+from that collection. An IPv6 listener beside an expected IPv4 one, and a
+second binding beside one still present (a new interface's NetBIOS), are
+judged as new endpoints, so they are notified under 新的非本机 TCP 监听 / 新的持久
+UDP 绑定 like any other. Until custom-v1.6.1.1 they read as `rebound` and were
+recorded only.
+
+**Display preferences** (`exposure_view`, `PUT /api/exposure/view`): fold
+loopback, fold link-local, merge families, suggest services, offer suggested
+notes, fold history, fold absent non-required baseline entries; all on by
+default, global, display only (the AI layer ignores them). Kept out of
+`exposure_config`, which custom-v1.6.1.1 parses with `deny_unknown_fields`.
+No "trust unknown endpoints", no "ignore high ports".
+
+**AI / MCP** (additive): listeners and missing required endpoints carry
+`address_family` and `service_hint` (`{name, group, certainty, basis: "port"}`
+or null); counts carry `unexpected_ephemeral` and `attention`. Scopes, node
+grants and address redaction are unchanged; still read-only.
+
+**Process identification: not implemented.** Linux: the edition runs as
+`User=monitor-agent` without capabilities, and a socket's owner is found only
+through `/proc/<pid>/fd`, readable for the agent's own processes; services run
+as root or their own users, so coverage would be about nil without privilege,
+which is not added. Windows: the owner-PID tables the collector reads already
+carry a PID (read past and dropped); naming it needs `OpenProcess` access as
+LocalService that was not measured on a real system, shared `svchost`
+processes need the owner-module tables, and the agent would have to send the
+name only to a hub that announces it reads one (a hub of custom-v1.6.1.1
+refuses a sixth endpoint field). Deferred to a separate agent release.
+
 ## Limits
 
 - Local observation only (above). Docker-published ports are visible through
   `docker-proxy` or Docker 28's placeholder socket; with the userland proxy
   off on older Docker they may be invisible. Container ports without `-p`,
   other network namespaces and services behind a reverse proxy are invisible.
-- No process attribution: a socket is not tied to a program.
+- No process attribution: a socket is not tied to a program. Service names
+  are port-based suggestions (exposure UX v2), never observations.
 - An agent with a stolen token can describe its own node falsely; it cannot
   affect another node.

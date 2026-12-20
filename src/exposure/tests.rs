@@ -630,3 +630,368 @@ fn cost_of_a_maximal_snapshot() {
     let row = app.db.get(&format!("{NODE_PREFIX}{id}")).unwrap().len();
     println!("receive (parse + apply + store), 1,024 endpoints: {times:?}; node row {row} bytes");
 }
+
+// ---- exposure UX v2 ----
+
+/// Two complete collections with `eps`, after `st`'s last, at `at` and `at + 900`.
+fn twice(st: &mut NodeState, seq: u64, at: i64, eps: Vec<Endpoint>) -> Outcome {
+    apply(st, obs("r1", seq, at, "ok", eps.clone()), 1, at);
+    apply(st, obs("r1", seq + 1, at + 900, "ok", eps), 1, at + 900)
+}
+
+fn decided(c: &Change, cfg: &Config) -> String {
+    let mut c = c.clone();
+    decide(&mut c, cfg, &mut BTreeMap::new());
+    c.delivery
+}
+
+#[test]
+fn service_suggestions_need_more_than_a_high_port() {
+    use ident::{identify, System::*};
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let name = |sys, p, a: &str, port| identify(sys, p, ip(a), port).map(|h| (h.name, h.group, h.certainty));
+    // Linux.
+    assert_eq!(
+        name(Linux, "u", "127.0.0.53", 53),
+        Some(("本地 DNS 存根（systemd-resolved）", "os", "suggested"))
+    );
+    assert_eq!(name(Linux, "u", "127.0.0.54", 53).unwrap().1, "os");
+    assert_eq!(
+        name(Linux, "u", "0.0.0.0", 53).unwrap().0,
+        "DNS",
+        "a resolver on every address is not a stub"
+    );
+    assert_eq!(name(Linux, "u", "100.90.1.2", 53).unwrap().2, "candidate", "overlay DNS is only a candidate");
+    assert_eq!(name(Linux, "u", "127.0.0.1", 323).unwrap().0, "Chrony 本机控制");
+    assert_eq!(name(Linux, "u", "::1", 323).unwrap().0, "Chrony 本机控制");
+    assert_eq!(name(Linux, "u", "0.0.0.0", 323), None, "chrony's control port off loopback is not presumed");
+    assert_eq!(name(Linux, "u", "0.0.0.0", 68).unwrap().0, "DHCP 客户端");
+    assert_eq!(name(Linux, "u", "fe80::1", 546).unwrap().0, "DHCPv6 客户端");
+    assert_eq!(
+        name(Linux, "u", "0.0.0.0", 51820),
+        Some(("WireGuard 兼容", "overlay", "candidate")),
+        "never a product name"
+    );
+    assert_eq!(name(Linux, "u", "0.0.0.0", 3478).unwrap().0, "STUN");
+    assert_eq!(name(Linux, "t", "0.0.0.0", 22).unwrap().1, "sensitive", "SSH is listed, not folded away");
+    assert_eq!(name(Linux, "t", "127.0.0.1", 25).unwrap().1, "os");
+    assert_eq!(name(Linux, "t", "0.0.0.0", 25).unwrap().1, "sensitive");
+    assert_eq!(name(Linux, "t", "0.0.0.0", 28082), None, "an unknown high port stays unknown");
+    assert_eq!(name(Linux, "t", "0.0.0.0", 49664), None, "no Windows RPC on Linux");
+    // Windows.
+    assert_eq!(name(Windows, "t", "0.0.0.0", 135).unwrap().0, "RPC 端点映射");
+    assert_eq!(name(Windows, "t", "::", 49665), Some(("动态 RPC（候选）", "os", "candidate")));
+    assert_eq!(name(Windows, "t", "10.0.0.4", 49665), None, "a specific address is not the RPC pattern");
+    assert_eq!(name(Windows, "t", "0.0.0.0", 49700), None, "arbitrary high ports are not RPC");
+    assert_eq!(name(Windows, "t", "0.0.0.0", 54321), None);
+    assert_eq!(name(Windows, "t", "0.0.0.0", 445).unwrap().1, "sensitive");
+    assert_eq!(name(Windows, "u", "10.0.0.4", 137).unwrap().0, "NetBIOS 名称服务");
+    assert_eq!(name(Windows, "t", "0.0.0.0", 3389).unwrap().1, "sensitive");
+    assert_eq!(name(Windows, "t", "0.0.0.0", 33890), None, "a custom RDP port is unknown, not guessed");
+    for port in [5040, 7680] {
+        assert_eq!(name(Windows, "t", "0.0.0.0", port).unwrap().1, "os");
+    }
+    for port in [500, 4500, 1900, 3702, 5353, 5355] {
+        assert_eq!(name(Windows, "u", "0.0.0.0", port).unwrap().1, "os", "{port}");
+    }
+}
+
+#[test]
+fn an_ipv6_listener_beside_an_expected_ipv4_one_is_new_and_notified() {
+    // Scenario D: [::]:443 joins an expected 0.0.0.0:443.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "0.0.0.0", 443)]), 1, T0);
+    assert!(st.baseline.contains_key("t|0.0.0.0|443"));
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("t", "0.0.0.0", 443), ep("t", "::", 443)]);
+    assert_eq!(kinds(&out), ["new t|::|443"], "not a rebinding: the IPv4 one is still there");
+    let on = Config { enabled: true, ..Config::default() };
+    assert_eq!(decided(&out.changes[0], &on), "pending");
+    let s = summary(&st);
+    assert_eq!((s["unexpected"].as_u64(), s["attention"].as_u64()), (Some(1), Some(1)));
+    // The other way round: [::]:22 expected, 0.0.0.0:22 appears.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "::", 22)]), 1, T0);
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("t", "::", 22), ep("t", "0.0.0.0", 22)]);
+    assert_eq!(kinds(&out), ["new t|0.0.0.0|22"]);
+}
+
+#[test]
+fn a_second_private_binding_is_an_addition_but_a_moved_one_a_rebinding() {
+    // A new private interface: NetBIOS on 10.0.1.4 beside the expected 10.0.0.4.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "10.0.0.4", 139)]), 1, T0);
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("t", "10.0.0.4", 139), ep("t", "10.0.1.4", 139)]);
+    assert_eq!(kinds(&out), ["new t|10.0.1.4|139"]);
+    // An overlay address that changed: the old one is gone, so it moved.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("u", "100.64.0.5", 53)]), 1, T0);
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("u", "100.64.0.9", 53)]);
+    let k = kinds(&out);
+    assert!(k.contains(&"rebound u|100.64.0.9|53".to_string()), "{k:?}");
+    assert_eq!(
+        decided(
+            out.changes.iter().find(|c| c.kind == "rebound").unwrap(),
+            &Config { enabled: true, ..Config::default() }
+        ),
+        "record"
+    );
+}
+
+#[test]
+fn loopback_churn_is_recorded_only_and_never_hides_a_wider_binding() {
+    let on = Config { enabled: true, gone: true, required_gone: true, ..Config::default() };
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "0.0.0.0", 22)]), 1, T0);
+    // A loopback-only listener appears, then goes.
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("t", "0.0.0.0", 22), ep("t", "127.0.0.1", 8750)]);
+    assert_eq!(kinds(&out), ["new_loopback t|127.0.0.1|8750"]);
+    assert_eq!(decided(&out.changes[0], &on), "record");
+    let out = twice(&mut st, 4, T0 + 2700, vec![ep("t", "0.0.0.0", 22)]);
+    assert_eq!(kinds(&out), ["gone t|127.0.0.1|8750"]);
+    assert_eq!(decided(&out.changes[0], &on), "record", "even with every disappearance notified");
+    // A loopback service that then listens on every address is notified.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("u", "127.0.0.53", 53)]), 1, T0);
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("u", "127.0.0.53", 53), ep("u", "0.0.0.0", 53)]);
+    assert_eq!(kinds(&out), ["broadened u|0.0.0.0|53"]);
+    assert_eq!(decided(&out.changes[0], &on), "pending");
+    // ... and to IPv6, from IPv4 loopback, as a new endpoint.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "127.0.0.1", 6379)]), 1, T0);
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("t", "127.0.0.1", 6379), ep("t", "::", 6379)]);
+    assert_eq!(kinds(&out), ["new t|::|6379"]);
+    assert_eq!(decided(&out.changes[0], &on), "pending");
+    // A required loopback endpoint's disappearance stays notified.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "127.0.0.1", 5432)]), 1, T0);
+    st.baseline.get_mut("t|127.0.0.1|5432").unwrap().required = true;
+    let out = twice(&mut st, 2, T0 + 900, vec![]);
+    assert_eq!(kinds(&out), ["gone t|127.0.0.1|5432"]);
+    assert_eq!(decided(&out.changes[0], &on), "pending");
+    // ... and is never folded into churn.
+    assert!(!timeline::churn(&out.changes[0]));
+}
+
+#[test]
+fn a_persistent_ephemeral_range_udp_binding_needs_attention() {
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![]), 1, T0);
+    let e = Endpoint { eph: true, ..ep("u", "0.0.0.0", 40000) };
+    for i in 0..4 {
+        apply(
+            &mut st,
+            obs("r1", 2 + i, T0 + 900 * (1 + i as i64), "ok", vec![e.clone()]),
+            1,
+            T0 + 900 * (1 + i as i64),
+        );
+    }
+    assert!(st.confirmed.contains_key("u|0.0.0.0|40000"));
+    let s = summary(&st);
+    assert_eq!(s["unexpected"], 0, "the custom.8 meaning is kept for existing readers");
+    assert_eq!((s["unexpected_ephemeral"].as_u64(), s["attention"].as_u64()), (Some(1), Some(1)));
+}
+
+fn row(at: i64, node: i64, n: u32, c: &Change) -> (String, String) {
+    (format!("{LOG_PREFIX}{at:012}-{node}-{n:06}"), serde_json::to_string(c).unwrap())
+}
+
+fn ch(kind: &str, key: &str, at: i64, delivery: &str) -> Change {
+    let (p, a, port) = split_key(key);
+    Change {
+        at,
+        node: 1,
+        kind: kind.into(),
+        key: key.into(),
+        proto: p,
+        addr: a.to_string(),
+        port,
+        class: class(a).into(),
+        expected: true,
+        delivery: delivery.into(),
+        ..Change::default()
+    }
+}
+
+#[test]
+fn repeated_dhcp_changes_fold_into_one_entry_and_important_events_stay_alone() {
+    let mut rows = Vec::new();
+    let mut n = 0;
+    // UDP 68 gone and back twelve times, a required endpoint gone, an
+    // unexpected listener notified, the same port on loopback, another node.
+    for i in 0..12 {
+        n += 1;
+        rows.push(row(
+            T0 + i * 3600,
+            1,
+            n,
+            &ch(if i % 2 == 0 { "gone" } else { "returned" }, "u|0.0.0.0|68", T0 + i * 3600, "record"),
+        ));
+    }
+    let mut req = ch("gone", "t|0.0.0.0|443", T0 + 100, "record");
+    req.required = true;
+    rows.push(row(T0 + 100, 1, 90, &req));
+    rows.push(row(T0 + 200, 1, 91, &ch("new", "t|0.0.0.0|8080", T0 + 200, "sent")));
+    rows.push(row(T0 + 300, 1, 92, &ch("gone", "u|127.0.0.1|68", T0 + 300, "record")));
+    rows.push(row(T0 + 400, 1, 93, &ch("gone", "u|0.0.0.0|68", T0 + 400, "sent")));
+    rows.push(row(T0 + 500, 2, 94, &ch("gone", "u|0.0.0.0|68", T0 + 500, "record")));
+    rows.sort();
+    let newest_first = || rows.clone().into_iter().rev();
+    let p = timeline::page(newest_first(), 1, None, 300, true);
+    let entries = p["entries"].as_array().unwrap();
+    let churn: Vec<&Value> = entries.iter().filter(|e| e["type"] == "churn").collect();
+    assert_eq!(churn.len(), 1, "{entries:#?}");
+    let c = churn[0];
+    assert_eq!((c["endpoint"].as_str(), c["count"].as_u64()), (Some("u|0.0.0.0|68"), Some(12)));
+    assert_eq!((c["appeared"].as_u64(), c["disappeared"].as_u64()), (Some(6), Some(6)));
+    assert_eq!((c["first"].as_i64(), c["last"].as_i64()), (Some(T0), Some(T0 + 11 * 3600)));
+    assert_eq!(c["members"].as_array().unwrap().len(), 12, "every original row is reachable");
+    let alone: Vec<String> = entries
+        .iter()
+        .filter(|e| e["type"] == "event")
+        .map(|e| {
+            format!("{} {}", e["change"]["kind"].as_str().unwrap(), e["change"]["key"].as_str().unwrap())
+        })
+        .collect();
+    for want in ["gone t|0.0.0.0|443", "new t|0.0.0.0|8080", "gone u|127.0.0.1|68", "gone u|0.0.0.0|68"] {
+        assert!(alone.contains(&want.to_string()), "{want} stays visible: {alone:?}");
+    }
+    assert_eq!(p["read"], 16, "the other node's row is not read");
+    // Unfolded: every row on its own.
+    let p = timeline::page(newest_first(), 1, None, 300, false);
+    assert_eq!(p["entries"].as_array().unwrap().len(), 16);
+    // Pages: a cursor continues where the last page stopped, nothing twice.
+    let first = timeline::page(newest_first(), 1, None, 5, false);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let second = timeline::page(newest_first(), 1, Some(&cursor), 100, false);
+    assert_eq!(first["read"].as_u64().unwrap() + second["read"].as_u64().unwrap(), 16);
+    assert!(second["next_cursor"].is_null());
+    let keys = |p: &Value| {
+        p["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(keys(&first).iter().all(|k| !keys(&second).contains(k)));
+}
+
+#[test]
+fn one_administrator_action_reads_as_one_batch() {
+    let mut st = NodeState::default();
+    apply(
+        &mut st,
+        obs("r1", 1, T0, "ok", vec![ep("t", "0.0.0.0", 22), ep("t", "::", 22), ep("u", "0.0.0.0", 68)]),
+        1,
+        T0,
+    );
+    let edit = BaselineEdit {
+        required: [("t|0.0.0.0|22".into(), true), ("t|::|22".into(), true)].into(),
+        ..Default::default()
+    };
+    let changes = edit_baseline(&mut st, &edit, 1, T0 + 10).unwrap();
+    let rows: Vec<(String, String)> =
+        changes.iter().enumerate().map(|(i, c)| row(c.at, 1, i as u32, c)).collect();
+    let p = timeline::page(rows.into_iter().rev(), 1, None, 100, true);
+    let e = &p["entries"][0];
+    assert_eq!(
+        (e["type"].as_str(), e["kind"].as_str(), e["count"].as_u64()),
+        (Some("batch"), Some("required"), Some(2))
+    );
+}
+
+#[test]
+fn batch_edits_apply_whole_or_not_at_all() {
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "0.0.0.0", 22), ep("u", "0.0.0.0", 68)]), 1, T0);
+    st.baseline.get_mut("t|0.0.0.0|22").unwrap().note = "跳板机".into();
+    let rev = revision(&st);
+    // A note for an endpoint outside the baseline refuses everything.
+    let mut copy = st.clone();
+    let bad = BaselineEdit {
+        remove: vec!["u|0.0.0.0|68".into()],
+        notes: [("t|0.0.0.0|9999".into(), "x".into())].into(),
+        ..Default::default()
+    };
+    assert!(edit_baseline(&mut copy, &bad, 1, T0).is_err());
+    // (the route stores the copy only on success; the original is untouched)
+    assert_eq!(revision(&st), rev);
+    // Suggested notes go only where there is none: the page sends only those.
+    let mut copy = st.clone();
+    let ok = BaselineEdit {
+        notes: [("u|0.0.0.0|68".into(), "DHCP 客户端".into())].into(),
+        ..Default::default()
+    };
+    edit_baseline(&mut copy, &ok, 1, T0).unwrap();
+    assert_eq!(
+        copy.baseline["t|0.0.0.0|22"].note, "跳板机",
+        "an existing note is never touched unless named"
+    );
+    assert_eq!(copy.baseline["u|0.0.0.0|68"].note, "DHCP 客户端");
+    assert_ne!(revision(&copy), rev, "a note changes the revision a stale page is checked against");
+    // Review is never set by a batch that does not ask for it.
+    assert!(!copy.reviewed);
+}
+
+#[test]
+fn view_preferences_are_their_own_row_and_leave_the_notice_settings_alone() {
+    let (app, _) = hub();
+    assert_eq!(view_prefs(&app), ViewPrefs::default());
+    app.db.set(VIEW_KEY, r#"{"hide_loopback":false,"later_field":1}"#).unwrap();
+    let v = view_prefs(&app);
+    assert!(!v.hide_loopback && v.merge_families, "unknown fields and missing ones read with defaults");
+    assert!(
+        app.db.get(CONFIG_KEY).is_none(),
+        "the notice settings row custom-v1.6.1.1 parses is not written"
+    );
+    // custom-v1.6.1.1's own Config still parses what this hub writes there.
+    let c = Config { enabled: true, ..Config::default() };
+    let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back, c);
+}
+
+#[test]
+#[ignore = "measurement: cargo test --release cost_of_ux_v2 -- --ignored --nocapture"]
+fn cost_of_ux_v2_reads() {
+    let (app, id) = hub();
+    // History at its ceiling: 20,000 rows over 50 nodes, a quarter of them this node's DHCP churn.
+    let t = std::time::Instant::now();
+    for i in 0..MAX_LOG as i64 {
+        let node = if i % 4 == 0 { id } else { 1000 + i % 49 };
+        let c = ch(if i % 2 == 0 { "gone" } else { "returned" }, "u|0.0.0.0|68", T0 + i, "record");
+        app.db
+            .set(
+                &format!("{LOG_PREFIX}{:012}-{node}-{:06}", T0 + i, i % 1_000_000),
+                &serde_json::to_string(&c).unwrap(),
+            )
+            .unwrap();
+    }
+    println!("seeded {MAX_LOG} rows in {:?}", t.elapsed());
+    for fold in [true, false] {
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let p = timeline::read(&app, id, None, 300, fold).unwrap();
+            times.push(t.elapsed());
+            assert_eq!(p["read"], 300);
+        }
+        println!("timeline page of 300 (fold {fold}) over {MAX_LOG} rows: {times:?}");
+    }
+    let t = std::time::Instant::now();
+    history(&app, Some(id), 300).unwrap();
+    println!("custom.1 history(300) over the same rows: {:?}", t.elapsed());
+    // Suggestions and the revision for a maximal node.
+    let mut st = NodeState::default();
+    let eps: Vec<Endpoint> =
+        (1..=1024u16).map(|p| ep(if p % 2 == 0 { "t" } else { "u" }, "0.0.0.0", p)).collect();
+    apply(&mut st, obs("r1", 1, T0, "ok", eps.clone()), 1, T0);
+    let t = std::time::Instant::now();
+    let n = eps
+        .iter()
+        .filter(|e| ident::identify(ident::System::Windows, &e.p, e.ip(), e.port).is_some())
+        .count();
+    let ident_cost = t.elapsed();
+    let t = std::time::Instant::now();
+    let rev = revision(&st);
+    println!("1,024 suggestions: {ident_cost:?} ({n} identified); revision of a 1,024-entry baseline: {:?} ({rev})", t.elapsed());
+}

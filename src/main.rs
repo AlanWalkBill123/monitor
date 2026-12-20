@@ -836,6 +836,9 @@ fn router(app: Shared) -> Router {
         .route("/api/exposure/history", get(exposure::history_route))
         .route("/api/exposure/{id}", get(exposure::node))
         .route("/api/exposure/{id}/baseline", post(exposure::baseline))
+        // Enhanced fork (exposure UX v2).
+        .route("/api/exposure/view", axum::routing::put(exposure::put_view))
+        .route("/api/exposure/{id}/timeline", get(exposure::timeline_route))
         .route("/api/inspect/reports/{id}", get(inspect::report))
         .route("/api/inspect/reports/{id}/send", post(inspect::resend))
         // Enhanced fork (Phase 12): 外部接入, admin-only, main listener only.

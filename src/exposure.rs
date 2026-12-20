@@ -50,6 +50,9 @@ use crate::{App, Shared};
 pub const NODE_PREFIX: &str = "exposure:node:";
 pub const LOG_PREFIX: &str = "exposure:log:";
 pub const CONFIG_KEY: &str = "exposure_config";
+/// Enhanced fork (exposure UX v2): display preferences, kept out of
+/// `exposure_config`, which custom-v1.6.1.1 parses with `deny_unknown_fields`.
+pub const VIEW_KEY: &str = "exposure_view";
 const OUTBOX_KEY: &str = "exposure_outbox";
 
 /// The protocol version understood, announced in `capabilities`.
@@ -132,6 +135,48 @@ impl Config {
 
 pub fn config(app: &App) -> Config {
     app.db.get(CONFIG_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+/// How the panel presents what was observed (exposure UX v2). Display only:
+/// none of it changes what is stored, confirmed, counted, compared with the
+/// baseline or notified, and the AI layer ignores it. Every switch defaults
+/// on; there is deliberately no "trust unknown endpoints" and no "ignore high
+/// ports".
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct ViewPrefs {
+    /// Fold ordinary loopback endpoints away (never one in the baseline's
+    /// required list, never a confirmed unexpected non-loopback one).
+    pub hide_loopback: bool,
+    pub collapse_link_local: bool,
+    /// Show compatible IPv4 and IPv6 observations as one expandable row.
+    pub merge_families: bool,
+    /// Show the port-based service suggestions.
+    pub identify_services: bool,
+    /// Offer the suggestions as baseline notes (applied only on request,
+    /// never over an existing note unless asked).
+    pub suggest_notes: bool,
+    pub aggregate_history: bool,
+    /// Fold baseline endpoints that are absent and not required.
+    pub collapse_absent: bool,
+}
+
+impl Default for ViewPrefs {
+    fn default() -> Self {
+        ViewPrefs {
+            hide_loopback: true,
+            collapse_link_local: true,
+            merge_families: true,
+            identify_services: true,
+            suggest_notes: true,
+            aggregate_history: true,
+            collapse_absent: true,
+        }
+    }
+}
+
+pub fn view_prefs(app: &App) -> ViewPrefs {
+    app.db.get(VIEW_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
 // ---- addresses ----
@@ -657,14 +702,25 @@ pub fn apply(st: &mut NodeState, obs: Obs, node: i64, now: i64) -> Outcome {
             .map(|(_, a, _)| a.to_string())
             .collect();
         let cls = class(e.ip());
-        let kind = if !olds.is_empty() {
-            let widest =
-                olds.iter().filter_map(|a| a.parse().ok()).map(|a| rank(class(a))).max().unwrap_or(0);
-            if rank(cls) > widest {
-                "broadened"
-            } else {
-                "rebound"
-            }
+        // Enhanced fork (exposure UX v2): the scale only compares addresses
+        // of one family. An IPv6 binding beside an IPv4 one (0.0.0.0:443,
+        // then [::]:443) is a new exposure on another network, and a binding
+        // added while the earlier one of its family is still there (a second
+        // private interface's NetBIOS) is an addition, not a move: both are
+        // judged like any new endpoint. `rebound` is left for a binding that
+        // replaced one of its family no longer present in this collection.
+        let same_family: Vec<IpAddr> = olds
+            .iter()
+            .filter_map(|a| a.parse::<IpAddr>().ok())
+            .filter(|a| a.is_ipv4() == e.ip().is_ipv4())
+            .collect();
+        let kept = same_family.iter().any(|a| present.contains_key(&key(&e.p, *a, e.port)));
+        let kind = if !same_family.is_empty()
+            && rank(cls) > same_family.iter().map(|a| rank(class(*a))).max().unwrap_or(0)
+        {
+            "broadened"
+        } else if !same_family.is_empty() && !kept {
+            "rebound"
         } else if cls == "loopback" {
             "new_loopback"
         } else if st.baseline.contains_key(k) {
@@ -1132,23 +1188,37 @@ fn online_set(app: &App) -> BTreeSet<i64> {
     app.agents.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
 }
 
+/// The IP family of a canonical address: the socket's family as observed,
+/// never a statement about which protocol reaches it (an IPv6 wildcard
+/// socket may accept IPv4 too, depending on the system).
+pub fn family(ip: IpAddr) -> &'static str {
+    if ip.is_ipv4() {
+        "ipv4"
+    } else {
+        "ipv6"
+    }
+}
+
+/// A confirmed endpoint outside the baseline, not loopback: what needs a look.
+fn unexpected(st: &NodeState, e: &Endpoint) -> bool {
+    let k = e.key();
+    !st.baseline.contains_key(&k) && st.confirmed.contains_key(&k) && class(e.ip()) != "loopback"
+}
+
 pub(crate) fn summary(st: &NodeState) -> Value {
     let current: BTreeSet<String> = st.endpoints.iter().map(Endpoint::key).collect();
-    let unexpected = st
-        .endpoints
-        .iter()
-        .filter(|e| {
-            let k = e.key();
-            !st.baseline.contains_key(&k)
-                && st.confirmed.contains_key(&k)
-                && !e.eph
-                && class(e.ip()) != "loopback"
-        })
-        .count();
+    // `unexpected` keeps its custom.8 meaning (ephemeral-range UDP left out)
+    // for the AI layer and scripts; `unexpected_ephemeral` adds the
+    // ephemeral-range UDP bindings that stayed through four collections, and
+    // `attention` is the two together, which the panel shows (exposure UX v2).
+    let unexpected_n = st.endpoints.iter().filter(|e| !e.eph && unexpected(st, e)).count();
+    let unexpected_eph = st.endpoints.iter().filter(|e| e.eph && unexpected(st, e)).count();
     let missing_required = st.baseline.iter().filter(|(k, b)| b.required && !current.contains(*k)).count();
     json!({
         "current": st.endpoints.len(),
-        "unexpected": unexpected,
+        "unexpected": unexpected_n,
+        "unexpected_ephemeral": unexpected_eph,
+        "attention": unexpected_n + unexpected_eph,
         "pending": st.pending.len(),
         "missing": st.missing.len(),
         "baseline": st.baseline.len(),
@@ -1175,6 +1245,7 @@ pub async fn overview(_: Admin, State(app): State<Shared>) -> Response {
             json!({
                 "id": n.id,
                 "name": n.name,
+                "group": n.group,
                 "os": n.os,
                 "agent_version": n.agent_version,
                 "online": online.contains(&n.id),
@@ -1193,7 +1264,7 @@ pub async fn overview(_: Admin, State(app): State<Shared>) -> Response {
             })
         })
         .collect();
-    Json(json!({ "nodes": list, "config": config(&app), "now": now, "stale_after": STALE_AFTER }))
+    Json(json!({ "nodes": list, "config": config(&app), "view": view_prefs(&app), "now": now, "stale_after": STALE_AFTER }))
         .into_response()
 }
 
@@ -1245,6 +1316,7 @@ pub async fn node(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> R
     let online = online_set(&app).contains(&id);
     let now = Utc::now().timestamp();
     let need = |e: &Endpoint| if e.eph { NEED_EPHEMERAL } else { NEED };
+    let sys = ident::System::of(&n.os);
     let endpoints: Vec<Value> = st
         .endpoints
         .iter()
@@ -1253,7 +1325,8 @@ pub async fn node(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> R
             let b = st.baseline.get(&k);
             json!({
                 "key": k, "proto": e.p, "addr": e.a, "port": e.port, "sockets": e.n, "eph": e.eph,
-                "class": class(e.ip()),
+                "class": class(e.ip()), "family": family(e.ip()),
+                "service": ident::identify(sys, &e.p, e.ip(), e.port),
                 "expected": b.is_some(), "required": b.is_some_and(|b| b.required),
                 "confirmed": st.confirmed.contains_key(&k),
                 "streak": st.pending.get(&k).map_or(0, |t| t.streak), "need": need(e),
@@ -1268,6 +1341,7 @@ pub async fn node(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> R
             let (p, a, port) = split_key(k);
             json!({
                 "key": k, "proto": p, "addr": a.to_string(), "port": port, "class": class(a),
+                "family": family(a), "service": ident::identify(sys, &p, a, port),
                 "note": b.note, "required": b.required, "since": b.since, "by": b.by,
                 "present": current.contains(k), "confirmed": st.confirmed.contains_key(k),
                 "missing": st.missing.get(k).copied().unwrap_or(0),
@@ -1289,6 +1363,7 @@ pub async fn node(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> R
             "collections": st.collections, "initialized": st.initialized,
         },
         "reviewed": st.reviewed,
+        "rev": revision(&st),
         "counts": summary(&st),
         "endpoints": endpoints,
         "baseline": baseline,
@@ -1313,6 +1388,19 @@ pub struct BaselineEdit {
     pub notes: BTreeMap<String, String>,
     /// Marks the initial baseline as reviewed.
     pub reviewed: Option<bool>,
+    /// Enhanced fork (exposure UX v2): the baseline revision the edit was
+    /// made against (`rev` of `GET /api/exposure/{id}`). When given and the
+    /// baseline changed since, nothing is applied (409): a batch chosen on a
+    /// stale page never lands half on a different baseline.
+    pub if_rev: Option<String>,
+}
+
+/// A short digest of the baseline and its review mark: what a batch edit
+/// was chosen against.
+pub fn revision(st: &NodeState) -> String {
+    use sha2::{Digest, Sha256};
+    let text = serde_json::to_string(&(&st.baseline, st.reviewed)).expect("a baseline serializes");
+    hex::encode(&Sha256::digest(text.as_bytes())[..8])
 }
 
 /// Applies an administrator's baseline edit; returns the changes to record.
@@ -1357,9 +1445,12 @@ pub fn edit_baseline(
         let k = canon(k)?;
         let mut note = note.clone();
         crate::assets::text(&mut note, 60, false, "端点备注")?;
-        if let Some(b) = st.baseline.get_mut(&k) {
-            b.note = note;
-        }
+        // A note for an endpoint that is not (or no longer) in the baseline
+        // refuses the whole edit instead of being dropped silently.
+        let Some(b) = st.baseline.get_mut(&k) else {
+            return Err("只能给基线内的端点写备注".into());
+        };
+        b.note = note;
     }
     if let Some(r) = e.reviewed {
         st.reviewed = r;
@@ -1381,20 +1472,31 @@ pub async fn baseline(
     let now = Utc::now().timestamp();
     let result = app.db.edit_node_records(id, &[NODE_PREFIX], |rows| {
         let mut st = load(rows[0].as_ref());
-        let r = edit_baseline(&mut st, &edit, id, now);
+        if edit.if_rev.as_ref().is_some_and(|r| *r != revision(&st)) {
+            return Err((
+                StatusCode::CONFLICT,
+                "基线已在别处修改，本次没有应用任何更改；请刷新后重新选择".to_owned(),
+            ));
+        }
+        let r = edit_baseline(&mut st, &edit, id, now).map_err(|m| (StatusCode::BAD_REQUEST, m));
         if r.is_ok() {
             rows[0] = Some(store(&st));
         }
-        r
+        r.map(|c| (c, revision(&st)))
     });
     match result {
-        Ok(Some(Ok(changes))) => {
+        Ok(Some(Ok((changes, rev)))) => {
             if let Err(e) = record(&app, &changes) {
                 return fail(e);
             }
-            Json(json!({ "ok": true, "changes": changes.len() })).into_response()
+            let mut applied: BTreeMap<&str, usize> = BTreeMap::new();
+            for c in &changes {
+                *applied.entry(c.kind.as_str()).or_default() += 1;
+            }
+            Json(json!({ "ok": true, "changes": changes.len(), "applied": applied, "notes": edit.notes.len(), "rev": rev }))
+                .into_response()
         }
-        Ok(Some(Err(message))) => answer(StatusCode::BAD_REQUEST, message),
+        Ok(Some(Err((status, message)))) => answer(status, message),
         Ok(None) => answer(StatusCode::NOT_FOUND, "节点不存在，可能已被删除"),
         Err(e) => fail(e),
     }
@@ -1415,6 +1517,48 @@ pub async fn put_config(
         Err(e) => fail(e),
     }
 }
+
+#[derive(Deserialize)]
+pub struct TimelineQuery {
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Fold repetitive changes (default: the `aggregate_history` preference).
+    #[serde(default)]
+    fold: Option<bool>,
+}
+
+/// `GET /api/exposure/{id}/timeline?cursor=&limit=&fold=`: one page of the
+/// node's history, newest first, folded for reading (exposure UX v2).
+pub async fn timeline_route(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    Query(q): Query<TimelineQuery>,
+) -> Response {
+    let fold = q.fold.unwrap_or_else(|| view_prefs(&app).aggregate_history);
+    match timeline::read(&app, id, q.cursor.as_deref(), q.limit.unwrap_or(300), fold) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+/// `PUT /api/exposure/view`: the display preferences.
+pub async fn put_view(
+    _: Admin,
+    State(app): State<Shared>,
+    body: Result<Json<ViewPrefs>, JsonRejection>,
+) -> Response {
+    let Ok(Json(v)) = body else { return answer(StatusCode::BAD_REQUEST, "设置格式不对") };
+    match app.db.set(VIEW_KEY, &serde_json::to_string(&v).expect("prefs serialize")) {
+        Ok(()) => Json(json!({ "ok": true, "view": v })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub mod ident;
+pub mod timeline;
 
 #[cfg(test)]
 mod tests;

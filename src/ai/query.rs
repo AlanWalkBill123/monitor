@@ -749,15 +749,21 @@ pub fn exposure(app: &App, g: &Grant, only: Option<i64>, changes: bool, since_da
             // Endpoints only for a fresh, accepted collection: a stale or
             // failed one is described, never listed as current.
             if matches!(state, "ok" | "partial" | "scope_unknown") {
+                let sys = exposure::ident::System::of(&n.os);
                 let list: Vec<Value> = st
                     .endpoints
                     .iter()
                     .take(1_024)
                     .map(|e| {
                         let k = e.key();
+                        // Enhanced fork (exposure UX v2), additive: the socket's
+                        // family, and the hub's port-based guess, which is never
+                        // an observed process.
                         json!({ "proto": if e.p == "t" { "tcp" } else { "udp" }, "port": e.port, "address_class": exposure::class(e.ip()),
                                 "address": endpoint_addr(&e.a, g), "sockets": e.n, "ephemeral": e.eph,
-                                "in_baseline": st.baseline.contains_key(&k), "confirmed": st.confirmed.contains_key(&k) })
+                                "in_baseline": st.baseline.contains_key(&k), "confirmed": st.confirmed.contains_key(&k),
+                                "address_family": exposure::family(e.ip()),
+                                "service_hint": exposure::ident::identify(sys, &e.p, e.ip(), e.port) })
                     })
                     .collect();
                 let current: BTreeSet<String> = st.endpoints.iter().map(exposure::Endpoint::key).collect();
@@ -768,7 +774,8 @@ pub fn exposure(app: &App, g: &Grant, only: Option<i64>, changes: bool, since_da
                     .map(|(k, _)| {
                         let (p, a, port) = exposure::split_key(k);
                         json!({ "proto": if p == "t" { "tcp" } else { "udp" }, "port": port, "address_class": exposure::class(a),
-                                "address": endpoint_addr(&a.to_string(), g) })
+                                "address": endpoint_addr(&a.to_string(), g), "address_family": exposure::family(a),
+                                "service_hint": exposure::ident::identify(sys, &p, a, port) })
                     })
                     .collect();
                 m.insert("counts".into(), exposure::summary(st));

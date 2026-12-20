@@ -668,7 +668,7 @@
   "/api/ai/v1/exposure": {
    "get": {
     "summary": "Local listeners",
-    "description": "Sockets observed listening on the nodes: not confirmed public exposure (reachability: not_assessed). Nodes without collection read not_collected.",
+    "description": "Sockets observed listening on the nodes: not confirmed public exposure (reachability: not_assessed). Nodes without collection read not_collected. address_family is the observed socket family; service_hint is the hub's port-based guess (basis: port), never an observed process, and null when unknown.",
     "security": [
      {
       "bearer": []

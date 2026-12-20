@@ -6,11 +6,11 @@ import { address, edition, endpoint, isCustomLinux, presence, reliable, standing
 
 const ep = (over: Partial<EndpointRow>): EndpointRow => ({
   key: "t|0.0.0.0|80", proto: "t", addr: "0.0.0.0", port: 80, sockets: 1, eph: false, class: "wildcard",
-  expected: false, required: false, confirmed: true, streak: 0, need: 2, ...over,
+  expected: false, required: false, confirmed: true, streak: 0, need: 2, family: "ipv4", service: null, ...over,
 })
 const base = (over: Partial<BaselineRow>): BaselineRow => ({
   key: "t|0.0.0.0|443", proto: "t", addr: "0.0.0.0", port: 443, class: "wildcard", note: "", required: false,
-  since: 0, by: "admin", present: false, confirmed: false, missing: 0, ...over,
+  since: 0, by: "admin", present: false, confirmed: false, missing: 0, family: "ipv4", service: null, ...over,
 })
 
 // never shows an unsupported or disabled collector as a node without ports
