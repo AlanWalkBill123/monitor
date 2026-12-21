@@ -35,4 +35,9 @@ Additive only: `address_family`, `service_hint` (port-based, `basis: "port"`) on
 
 ## Tested
 
-(filled in after the release run)
+- **custom-ci:** Rust and panel checks (363 Rust tests, among them one per binding-replacement case, IPv4/IPv6, loopback policy, history folding, whole-or-nothing batches and display preferences; the panel's grouping and section tests); the lifecycle and the one-command matrix, unchanged.
+- **custom-build:** amd64 and arm64 images and their container tests; **custom-v1.6.1.1 to this release and back** on one volume (`scripts/custom-release-upgrade-test.sh`).
+- **custom-windows-e2e:** the bundled Windows agent 1.3.1.1 against this hub.
+- **Exposure data both ways:** custom-v1.6.1.1 on a database written by this release reads its baselines, required flags, notes from batch edits and history, and ignores `exposure_view`; upgrading again keeps the display preferences (seeded scenarios through the agent protocol, loopback only).
+- **Resources** (musl builds, same seeded data): memory and response times unchanged within noise; binary +49 kB.
+- Not run on real nodes; agents unchanged.
