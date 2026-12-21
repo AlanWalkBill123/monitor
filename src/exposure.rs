@@ -707,8 +707,12 @@ pub fn apply(st: &mut NodeState, obs: Obs, node: i64, now: i64) -> Outcome {
         // then [::]:443) is a new exposure on another network, and a binding
         // added while the earlier one of its family is still there (a second
         // private interface's NetBIOS) is an addition, not a move: both are
-        // judged like any new endpoint. `rebound` is left for a binding that
-        // replaced one of its family no longer present in this collection.
+        // judged like any new endpoint. `rebound` (recorded only) is left for
+        // a binding that replaced one of its family, no longer present in this
+        // collection, of the same class (LAN to LAN, overlay to overlay) or
+        // the wildcard (a narrowing: already covered). A move to a wider
+        // class is `broadened`; any other move (overlay to LAN, public to
+        // LAN) reaches another network and is judged as new.
         let same_family: Vec<IpAddr> = olds
             .iter()
             .filter_map(|a| a.parse::<IpAddr>().ok())
@@ -719,7 +723,12 @@ pub fn apply(st: &mut NodeState, obs: Obs, node: i64, now: i64) -> Outcome {
             && rank(cls) > same_family.iter().map(|a| rank(class(*a))).max().unwrap_or(0)
         {
             "broadened"
-        } else if !same_family.is_empty() && !kept {
+        } else if !kept
+            && same_family.iter().any(|a| {
+                let was = class(*a);
+                was == cls || was == "wildcard"
+            })
+        {
             "rebound"
         } else if cls == "loopback" {
             "new_loopback"

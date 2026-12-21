@@ -10,10 +10,12 @@ Enhanced Monitor Hub on upstream **monitor-probe/monitor v1.6.1**: 暴露面监�
 - **Batch baseline edits:** select by row, group or category; 标为必需, 取消必需, 应用推荐备注 (never over an existing note unless chosen), 移出基线, 接受为预期 (optionally with the suggested names), each previewing every raw endpoint affected. Whole or nothing: a baseline changed since the page loaded applies nothing (409).
 - **History** in pages, with repetitive low-value changes (an endpoint coming and going, loopback-only appearances) folded into one expandable entry with counts and every original row; new listeners, broadenings, rebindings, required endpoints and anything notified stay on their own. Nothing stored is changed or deleted.
 - **Display preferences** (显示偏好), all on by default and display only.
+- **Phones:** endpoint tables keep protocol and port, IPv4 / IPv6, the baseline status and 必需 in view without sideways scrolling; scope, identification, notes and other details move to a line under the endpoint.
 
 ## Behaviour change
 
-- **A new IPv6 listener beside an expected IPv4 one** (0.0.0.0:443, then [::]:443), and a binding added beside one still present (a second interface's NetBIOS), are now judged as new endpoints and notified under 新的非本机 TCP 监听 / 新的持久 UDP 绑定. custom-v1.6.1.1 recorded them as 绑定地址变化 without a notice. A binding that replaced its family's previous one is still 绑定地址变化.
+- **A new IPv6 listener beside an expected IPv4 one** (0.0.0.0:443, then [::]:443), and a binding added beside one still present (a second interface's NetBIOS), are now judged as new endpoints and notified under 新的非本机 TCP 监听 / 新的持久 UDP 绑定. custom-v1.6.1.1 recorded them as 绑定地址变化 without a notice.
+- **A binding that moved to another network** (overlay → LAN, public → LAN) is likewise judged as new. 绑定地址变化, recorded only, is now kept for equivalent replacements (LAN → LAN, overlay → overlay, public → public) and narrowings from the wildcard; moves to a wider scope stay 绑定范围扩大. A required endpoint lost in any replacement is reported as before. Full table: `custom/EXPOSURE.md`.
 - Counts gain `attention` (shown in the panel): unexpected endpoints including ephemeral-range UDP that stayed through four collections, which `unexpected` leaves out as before.
 
 ## External access (AI)

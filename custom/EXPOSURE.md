@@ -92,7 +92,7 @@ change never enters the baseline by itself.
 | 新监听 `new` | confirmed, not in the baseline, not loopback | TCP yes; UDP yes |
 | 绑定范围扩大 `broadened` | same protocol and port, a broader address than before (loopback < link-local < private/overlay < public < wildcard) | yes |
 | 新的仅本机监听 `new_loopback` | loopback only | no (recorded) |
-| 绑定地址变化 `rebound` | another address, not broader | no |
+| 绑定地址变化 `rebound` | replaces an address of the same family that is gone, of the same class (LAN to LAN, overlay to overlay) or narrower than the wildcard | no |
 | 基线内重新出现 `returned` | a baseline endpoint back | no |
 | 消失 `gone` | 2 complete collections without it | no; optional for 必需 endpoints |
 | 开启采集 / 关闭采集 | the hello changed | no |
@@ -269,6 +269,26 @@ second binding beside one still present (a new interface's NetBIOS), are
 judged as new endpoints, so they are notified under 新的非本机 TCP 监听 / 新的持久
 UDP 绑定 like any other. Until custom-v1.6.1.1 they read as `rebound` and were
 recorded only.
+
+custom-v1.6.1.2 also narrows `rebound` to replacements that reach no further:
+the earlier same-family binding is gone and was of the same class or the
+wildcard. Every case, as `a_binding_replacement_is_recorded_only_when_it_reaches_no_further`
+tests it (the earlier binding's `gone` is recorded beside it in each):
+
+| Earlier → now | Kind | Notified (switches on) |
+|---|---|---|
+| loopback → wildcard, LAN, overlay or link-local | `broadened` | yes (绑定范围扩大), unless the new one is expected |
+| specific address → wildcard; LAN → public | `broadened` | yes |
+| expected IPv4 → unexpected IPv6 (either still there or gone) | `new` | yes (新的非本机 TCP 监听 / 新的持久 UDP 绑定) |
+| added private or overlay interface beside the earlier one | `new` | yes |
+| overlay → LAN, public → LAN (another network, equal or lower rank) | `new` | yes (until custom-v1.6.1.1: `rebound`, recorded) |
+| LAN → LAN, overlay → overlay, public → public (equivalent) | `rebound` | no, as before |
+| wildcard → specific address or loopback (narrowing) | `rebound` | no, as before |
+| a required endpoint gone in any of these | `gone` (required) | yes when 必需端点消失 is on; shown as 必需端点缺失 |
+
+A recorded-only `rebound` still leaves the new address outside the baseline:
+it counts as 非预期 and stays under 需要关注 until accepted. None of this says
+anything about reachability from outside the host.
 
 **Display preferences** (`exposure_view`, `PUT /api/exposure/view`): fold
 loopback, fold link-local, merge families, suggest services, offer suggested

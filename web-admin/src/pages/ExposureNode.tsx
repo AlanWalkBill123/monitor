@@ -64,6 +64,21 @@ function HintText({ h, note }: { h: Hint | null; note?: string }) {
 
 const plural = (n: number, unit = "个端点") => `${n} ${unit}`
 
+// Phones: protocol and port, family and status stay in view; scope,
+// identification and other secondary columns are hidden below `sm` and
+// shown as a line under the endpoint instead.
+const WIDE = "hidden sm:table-cell"
+const WIDE_COL = "hidden sm:table-column"
+
+function Secondary({ children }: { children: React.ReactNode }) {
+  return <div className="mt-0.5 font-sans text-xs text-muted-foreground sm:hidden">{children}</div>
+}
+
+/** The endpoint: wraps after the protocol first, and inside a long IPv6 address only when it must. */
+function EndpointLabel({ children }: { children: React.ReactNode }) {
+  return <span className="min-w-0 wrap-anywhere">{children}</span>
+}
+
 // ---- the header ----
 
 function Header({ d }: { d: Detail }) {
@@ -275,14 +290,15 @@ function ObservedGroupRow({ g, notes, prefs, picked, onPick }: {
         <td className="w-8 py-1.5 pl-3"><Tick keys={candidates} picked={picked} onPick={onPick} label={`选择 ${proto(g.proto)} ${g.port}`} /></td>
         <td className="py-1.5">
           <button className="flex items-center gap-1 text-left font-mono text-xs" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-            {single ? endpoint(single) : `${proto(g.proto)} ${g.port}`}
-            {!single && <span className="font-sans text-muted-foreground">（{g.members.length} 个地址）</span>}
+            {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
+            <EndpointLabel>{single ? endpoint(single) : `${proto(g.proto)} ${g.port}`}</EndpointLabel>
+            {!single && <span className="hidden shrink-0 font-sans text-muted-foreground sm:inline">（{g.members.length} 个地址）</span>}
           </button>
+          <Secondary>{!single && `${g.members.length} 个地址 · `}{CLASS[g.class] ?? g.class} · <HintText h={hintOf(g.hint, prefs)} note={note} /></Secondary>
         </td>
         <td className="py-1.5"><FamilyBadge label={g.family} /></td>
-        <td className="py-1.5 text-xs">{CLASS[g.class] ?? g.class}</td>
-        <td className="py-1.5"><HintText h={hintOf(g.hint, prefs)} note={note} /></td>
+        <td className={`py-1.5 text-xs ${WIDE}`}>{CLASS[g.class] ?? g.class}</td>
+        <td className={`py-1.5 ${WIDE}`}><HintText h={hintOf(g.hint, prefs)} note={note} /></td>
         <td className={`py-1.5 pr-3 text-xs ${s.tone}`}>{s.label}</td>
       </tr>
       {open && g.members.map((m) => {
@@ -290,14 +306,17 @@ function ObservedGroupRow({ g, notes, prefs, picked, onPick }: {
         return (
           <tr key={m.key} className="border-b bg-muted/30 text-xs last:border-0">
             <td className="py-1 pl-3">{!m.expected && <input type="checkbox" aria-label={`选择 ${endpoint(m)}`} checked={picked.has(m.key)} onChange={() => onPick([m.key], !picked.has(m.key))} />}</td>
-            <td className="py-1 pl-5 font-mono">{endpoint(m)}</td>
+            <td className="py-1 pl-5 font-mono">
+              <EndpointLabel>{endpoint(m)}</EndpointLabel>
+              <Secondary>{CLASS[m.class] ?? m.class} · {m.confirmed ? "已确认" : `待确认 ${m.streak}/${m.need}`} · 套接字 {m.sockets}{m.eph ? " · 临时端口范围" : ""}</Secondary>
+            </td>
             <td className="py-1">{m.family === "ipv6" ? "IPv6" : "IPv4"}</td>
-            <td className="py-1">{CLASS[m.class] ?? m.class}</td>
-            <td className="py-1 text-muted-foreground">
+            <td className={`py-1 ${WIDE}`}>{CLASS[m.class] ?? m.class}</td>
+            <td className={`py-1 text-muted-foreground ${WIDE}`}>
               {m.confirmed ? "已确认" : `待确认 ${m.streak}/${m.need}`} · 套接字 {m.sockets}{m.eph ? " · 临时端口范围" : ""}
               {m.required && <span className="ml-1 text-foreground">· 必需</span>}
             </td>
-            <td className={`py-1 pr-3 ${ms.tone}`}>{ms.label}</td>
+            <td className={`py-1 pr-3 ${ms.tone}`}>{ms.label}{m.required && <span className="text-foreground sm:hidden"> · 必需</span>}</td>
           </tr>
         )
       })}
@@ -370,8 +389,8 @@ function Observations({ d, prefs, onEdit }: { d: Detail; prefs: ViewPrefs; onEdi
               action={SELECTABLE_SECTIONS.has(s.id) && selectable.length > 0 && (
                 <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => onPick(selectable, true)}>选中本组非基线（{selectable.length}）</Button>
               )}>
-              <table className="w-full min-w-[640px] table-fixed text-sm">
-                <colgroup><col className="w-8" /><col className="w-[30%]" /><col className="w-[12%]" /><col className="w-[12%]" /><col className="w-[24%]" /><col /></colgroup>
+              <table className="w-full table-fixed text-sm sm:min-w-[640px]">
+                <colgroup><col className="w-7 sm:w-8" /><col className="sm:w-[30%]" /><col className="w-[5.5rem] sm:w-[12%]" /><col className={`w-[12%] ${WIDE_COL}`} /><col className={`w-[24%] ${WIDE_COL}`} /><col className="w-[5.5rem] sm:w-auto" /></colgroup>
                 <tbody>
                   {groups.map((g) => <ObservedGroupRow key={g.id} g={g} notes={notes} prefs={prefs} picked={picked} onPick={onPick} />)}
                 </tbody>
@@ -400,12 +419,12 @@ function RawTable({ rows, prefs, notes, picked, onPick }: {
 }) {
   return (
     <div className="overflow-x-auto rounded-md border">
-      <table className="w-full min-w-[680px] text-sm">
+      <table className="w-full text-sm sm:min-w-[680px]">
         <thead className="text-left text-xs text-muted-foreground">
           <tr className="border-b">
             <th className="w-8 py-1.5 pl-3" /><th className="py-1.5 font-normal">端点</th><th className="py-1.5 font-normal">地址族</th>
-            <th className="py-1.5 font-normal">绑定范围</th><th className="py-1.5 font-normal">识别</th><th className="py-1.5 font-normal">状态</th>
-            <th className="py-1.5 pr-3 text-right font-normal">套接字</th>
+            <th className={`py-1.5 font-normal ${WIDE}`}>绑定范围</th><th className={`py-1.5 font-normal ${WIDE}`}>识别</th><th className="py-1.5 pr-3 font-normal sm:pr-0">状态</th>
+            <th className={`py-1.5 pr-3 text-right font-normal ${WIDE}`}>套接字</th>
           </tr>
         </thead>
         <tbody>
@@ -414,12 +433,15 @@ function RawTable({ rows, prefs, notes, picked, onPick }: {
             return (
               <tr key={e.key} className="border-b last:border-0">
                 <td className="py-1.5 pl-3">{!e.expected && <input type="checkbox" aria-label={`选择 ${endpoint(e)}`} checked={picked.has(e.key)} onChange={() => onPick([e.key], !picked.has(e.key))} />}</td>
-                <td className="py-1.5 font-mono text-xs">{endpoint(e)}</td>
+                <td className="py-1.5 font-mono text-xs">
+                  <EndpointLabel>{endpoint(e)}</EndpointLabel>
+                  <Secondary>{CLASS[e.class] ?? e.class} · <HintText h={hintOf(e.service, prefs)} note={notes.get(e.key)} /> · 套接字 {e.sockets}</Secondary>
+                </td>
                 <td className="py-1.5 text-xs">{e.family === "ipv6" ? "IPv6" : "IPv4"}</td>
-                <td className="py-1.5 text-xs">{CLASS[e.class] ?? e.class}</td>
-                <td className="py-1.5"><HintText h={hintOf(e.service, prefs)} note={notes.get(e.key)} /></td>
-                <td className={`py-1.5 text-xs ${s.tone}`}>{s.label}{e.required ? " · 必需" : ""}</td>
-                <td className="py-1.5 pr-3 text-right text-xs tabular-nums">{e.sockets}</td>
+                <td className={`py-1.5 text-xs ${WIDE}`}>{CLASS[e.class] ?? e.class}</td>
+                <td className={`py-1.5 ${WIDE}`}><HintText h={hintOf(e.service, prefs)} note={notes.get(e.key)} /></td>
+                <td className={`py-1.5 pr-3 text-xs sm:pr-0 ${s.tone}`}>{s.label}{e.required ? " · 必需" : ""}</td>
+                <td className={`py-1.5 pr-3 text-right text-xs tabular-nums ${WIDE}`}>{e.sockets}</td>
               </tr>
             )
           })}
@@ -431,10 +453,35 @@ function RawTable({ rows, prefs, notes, picked, onPick }: {
 
 // ---- the expected baseline ----
 
-function BaselineMember({ b, d, onEdit }: { b: BaselineRow; d: Detail; onEdit: (body: object, done: string) => Promise<boolean> }) {
-  // A draft only while typing; otherwise the stored note.
+/** A baseline note: a draft only while typing, otherwise the stored note; saved on blur. */
+function useNote(b: BaselineRow, onEdit: (body: object, done: string) => Promise<boolean>) {
   const [draft, setDraft] = useState<string | null>(null)
-  const note = draft ?? b.note
+  return (className: string) => (
+    <Input className={`h-7 text-xs ${className}`} maxLength={60} value={draft ?? b.note} placeholder={b.service?.name ?? "备注"} aria-label={`备注 ${endpoint(b)}`}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        if (draft !== null && draft !== b.note) onEdit({ notes: { [b.key]: draft } }, "备注已保存").then(() => setDraft(null))
+        else setDraft(null)
+      }} />
+  )
+}
+
+function RequiredBox({ b, onEdit }: { b: BaselineRow; onEdit: (body: object, done: string) => Promise<boolean> }) {
+  return (
+    <label className="flex items-center gap-1">
+      <input type="checkbox" aria-label={`必需 ${endpoint(b)}`} checked={b.required}
+        onChange={() => onEdit({ required: { [b.key]: !b.required } }, b.required ? "已取消必需" : "已标为必需")} />必需
+    </label>
+  )
+}
+
+function RemoveButton({ b, onEdit }: { b: BaselineRow; onEdit: (body: object, done: string) => Promise<boolean> }) {
+  return <Button size="icon" variant="ghost" className="size-7" aria-label={`移出基线 ${endpoint(b)}`} onClick={() => onEdit({ remove: [b.key] }, "已移出基线")}><Trash2 /></Button>
+}
+
+/** A group member on a wide screen: its own row of controls under the group. */
+function BaselineMember({ b, d, onEdit }: { b: BaselineRow; d: Detail; onEdit: (body: object, done: string) => Promise<boolean> }) {
+  const note = useNote(b, onEdit)
   const p = presence(b, d.state)
   return (
     <tr className="border-b bg-muted/30 text-xs last:border-0">
@@ -442,24 +489,35 @@ function BaselineMember({ b, d, onEdit }: { b: BaselineRow; d: Detail; onEdit: (
       <td className="py-1 pl-5 font-mono">{endpoint(b)}</td>
       <td className="py-1">{b.family === "ipv6" ? "IPv6" : "IPv4"}</td>
       <td className={`py-1 ${p.tone}`}>{p.label}</td>
-      <td className="py-1">
-        <label className="flex items-center gap-1">
-          <input type="checkbox" aria-label={`必需 ${endpoint(b)}`} checked={b.required}
-            onChange={() => onEdit({ required: { [b.key]: !b.required } }, b.required ? "已取消必需" : "已标为必需")} />必需
-        </label>
-      </td>
-      <td className="py-1">
-        <Input className="h-7 w-36 text-xs" maxLength={60} value={note} placeholder={b.service?.name ?? "备注"} aria-label={`备注 ${endpoint(b)}`}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => {
-            if (draft !== null && draft !== b.note) onEdit({ notes: { [b.key]: draft } }, "备注已保存").then(() => setDraft(null))
-            else setDraft(null)
-          }} />
-      </td>
+      <td className="py-1"><RequiredBox b={b} onEdit={onEdit} /></td>
+      <td className="py-1">{note("w-36")}</td>
       <td className="py-1 text-muted-foreground">{b.by === "initial" ? "初始采集" : "管理员"} · {when(b.since)}</td>
-      <td className="py-1 pr-3">
-        <Button size="icon" variant="ghost" className="size-7" aria-label={`移出基线 ${endpoint(b)}`} onClick={() => onEdit({ remove: [b.key] }, "已移出基线")}><Trash2 /></Button>
+      <td className="py-1 pr-3"><RemoveButton b={b} onEdit={onEdit} /></td>
+    </tr>
+  )
+}
+
+/** A group member on a phone: a row in the group's own columns, controls stacked. */
+function BaselineMemberCompact({ b, d, onEdit }: { b: BaselineRow; d: Detail; onEdit: (body: object, done: string) => Promise<boolean> }) {
+  const note = useNote(b, onEdit)
+  const p = presence(b, d.state)
+  return (
+    <tr className="border-b bg-muted/30 text-xs last:border-0 sm:hidden">
+      <td className="py-1 pl-3" />
+      <td className="py-1 pl-4 font-mono">
+        <EndpointLabel>{endpoint(b)}</EndpointLabel>
+        <Secondary>
+          {note("mt-1 w-full")}
+          <span className="mt-0.5 block">{b.by === "initial" ? "初始采集" : "管理员"} · {when(b.since)}</span>
+        </Secondary>
       </td>
+      <td className="py-1">{b.family === "ipv6" ? "IPv6" : "IPv4"}</td>
+      <td className={WIDE} /><td className={WIDE} />
+      <td className="py-1 pr-3 align-top">
+        <span className={p.tone}>{p.label}</span>
+        <div className="mt-1 flex items-center gap-1"><RequiredBox b={b} onEdit={onEdit} /><RemoveButton b={b} onEdit={onEdit} /></div>
+      </td>
+      <td className={WIDE} />
     </tr>
   )
 }
@@ -480,24 +538,29 @@ function BaselineGroupRow({ g, d, prefs, picked, onPick, onEdit }: {
         <td className="w-8 py-1.5 pl-3"><Tick keys={g.members.map((m) => m.key)} picked={picked} onPick={onPick} label={`选择 ${proto(g.proto)} ${g.port}`} /></td>
         <td className="py-1.5">
           <button className="flex items-center gap-1 text-left font-mono text-xs" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-            {single ? endpoint(single) : `${proto(g.proto)} ${g.port}`}
-            {!single && <span className="font-sans text-muted-foreground">（{g.members.length} 个地址）</span>}
+            {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
+            <EndpointLabel>{single ? endpoint(single) : `${proto(g.proto)} ${g.port}`}</EndpointLabel>
+            {!single && <span className="hidden shrink-0 font-sans text-muted-foreground sm:inline">（{g.members.length} 个地址）</span>}
           </button>
+          <Secondary>{!single && `${g.members.length} 个地址 · `}{CLASS[g.class] ?? g.class} · <HintText h={hintOf(g.hint, prefs)} note={notes.join("、")} /></Secondary>
         </td>
         <td className="py-1.5"><FamilyBadge label={g.family} /></td>
-        <td className="py-1.5 text-xs">{CLASS[g.class] ?? g.class}</td>
-        <td className="py-1.5"><HintText h={hintOf(g.hint, prefs)} note={notes.join("、")} /></td>
-        <td className={`py-1.5 text-xs ${worst.tone}`}>{g.members.length > 1 && new Set(states.map((s) => s.label)).size > 1 ? `${worst.label}（部分）` : worst.label}</td>
-        <td className="py-1.5 pr-3 text-xs">{req ? <span className="text-foreground">必需{g.members.length > 1 ? ` ${req}/${g.members.length}` : ""}</span> : <span className="text-muted-foreground">—</span>}</td>
+        <td className={`py-1.5 text-xs ${WIDE}`}>{CLASS[g.class] ?? g.class}</td>
+        <td className={`py-1.5 ${WIDE}`}><HintText h={hintOf(g.hint, prefs)} note={notes.join("、")} /></td>
+        <td className={`py-1.5 pr-3 text-xs sm:pr-0 ${worst.tone}`}>
+          {g.members.length > 1 && new Set(states.map((s) => s.label)).size > 1 ? `${worst.label}（部分）` : worst.label}
+          {req > 0 && <span className="block text-foreground sm:hidden">必需{g.members.length > 1 ? ` ${req}/${g.members.length}` : ""}</span>}
+        </td>
+        <td className={`py-1.5 pr-3 text-xs ${WIDE}`}>{req ? <span className="text-foreground">必需{g.members.length > 1 ? ` ${req}/${g.members.length}` : ""}</span> : <span className="text-muted-foreground">—</span>}</td>
       </tr>
       {open && (
-        <tr className="border-b last:border-0">
+        <tr className="hidden border-b last:border-0 sm:table-row">
           <td colSpan={7} className="p-0">
             <table className="w-full text-sm"><tbody>{g.members.map((m) => <BaselineMember key={m.key} b={m} d={d} onEdit={onEdit} />)}</tbody></table>
           </td>
         </tr>
       )}
+      {open && g.members.map((m) => <BaselineMemberCompact key={m.key} b={m} d={d} onEdit={onEdit} />)}
     </>
   )
 }
@@ -522,8 +585,8 @@ function Baseline({ d, prefs, onEdit }: { d: Detail; prefs: ViewPrefs; onEdit: (
     if (!list.length) return null
     return (
       <Section title={title} hint={hint} count={list.length} tone={tone} open={isOpen(id, dflt)} onToggle={() => setOpen({ ...open, [id]: !isOpen(id, dflt) })}>
-        <table className="w-full min-w-[680px] table-fixed text-sm">
-          <colgroup><col className="w-8" /><col className="w-[28%]" /><col className="w-[12%]" /><col className="w-[11%]" /><col className="w-[24%]" /><col /><col className="w-20" /></colgroup>
+        <table className="w-full table-fixed text-sm sm:min-w-[680px]">
+          <colgroup><col className="w-7 sm:w-8" /><col className="sm:w-[28%]" /><col className="w-[5.5rem] sm:w-[12%]" /><col className={`w-[11%] ${WIDE_COL}`} /><col className={`w-[24%] ${WIDE_COL}`} /><col className="w-[5.5rem] sm:w-auto" /><col className={`w-20 ${WIDE_COL}`} /></colgroup>
           <tbody>{groupBy(list, prefs).map((g) => <BaselineGroupRow key={g.id} g={g} d={d} prefs={prefs} picked={picked} onPick={onPick} onEdit={onEdit} />)}</tbody>
         </table>
       </Section>
@@ -585,7 +648,7 @@ function TimelineRow({ e }: { e: TimelineEntry }) {
       <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1 text-sm">
         <span className="w-24 shrink-0 text-xs text-muted-foreground tabular-nums">{when(e.change.at)}</span>
         <Badge variant="outline" className="text-xs">{KIND[e.change.kind] ?? e.change.kind}</Badge>
-        <span className="min-w-0 flex-1 break-words">{e.text}</span>
+        <span className="order-last min-w-0 basis-full break-words sm:order-none sm:basis-auto sm:flex-1">{e.text}</span>
         <DeliveryBadge d={e.change.delivery} />
       </li>
     )
@@ -598,18 +661,18 @@ function TimelineRow({ e }: { e: TimelineEntry }) {
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="w-24 shrink-0 text-xs text-muted-foreground tabular-nums">{when(e.type === "churn" ? e.last : e.at)}</span>
         <Badge variant="outline" className="text-xs">{e.type === "churn" ? `已聚合 ${e.count} 条` : "批量操作"}</Badge>
-        <button className="flex min-w-0 flex-1 items-baseline gap-1 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button className="order-last flex min-w-0 basis-full items-baseline gap-1 text-left sm:order-none sm:basis-auto sm:flex-1" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown className="size-3.5 shrink-0 self-center" /> : <ChevronRight className="size-3.5 shrink-0 self-center" />}
           <span className="break-words">{head}</span>
         </button>
         {e.type === "churn" && <span className="text-xs text-muted-foreground">{Object.entries(e.deliveries).map(([k, n]) => `${DELIVERY[k]?.[0] ?? k} ${n}`).join("、")}</span>}
       </div>
       {open && (
-        <ul className="ml-6 mt-1 space-y-0.5 border-l pl-3 text-xs">
+        <ul className="ml-2 mt-1 space-y-0.5 border-l pl-3 text-xs sm:ml-6">
           {e.members.map((m) => (
             <li key={m.key} className="flex flex-wrap gap-x-2">
               <span className="w-24 shrink-0 text-muted-foreground tabular-nums">{when(m.at)}</span>
-              <span className="min-w-0 flex-1">{m.text}</span>
+              <span className="order-last min-w-0 basis-full sm:order-none sm:basis-auto sm:flex-1">{m.text}</span>
               <span className="text-muted-foreground">{DELIVERY[m.delivery]?.[0] ?? m.delivery}</span>
             </li>
           ))}

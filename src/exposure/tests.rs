@@ -737,6 +737,65 @@ fn a_second_private_binding_is_an_addition_but_a_moved_one_a_rebinding() {
     );
 }
 
+/// A binding replaced: the earlier one gone from the same collection the new
+/// one is confirmed in. Returns the changes (the new binding and the earlier
+/// one's `gone`) and the state.
+fn replaced(proto: &str, from: &str, to: &str, port: u16, required: bool) -> (Vec<Change>, NodeState) {
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep(proto, from, port)]), 1, T0);
+    st.baseline.get_mut(&format!("{proto}|{from}|{port}")).unwrap().required = required;
+    let mut all = twice(&mut st, 2, T0 + 900, vec![ep(proto, to, port)]).changes;
+    // The earlier binding's absence completes over the same two collections.
+    all.retain(|c| c.kind != "initial");
+    (all, st)
+}
+
+#[test]
+fn a_binding_replacement_is_recorded_only_when_it_reaches_no_further() {
+    let on = Config { enabled: true, ..Config::default() };
+    let new_of = |v: &[Change]| v.iter().find(|c| c.kind != "gone").cloned().unwrap();
+    let cases = [
+        // (from, to, kind of the new binding, delivery)
+        ("127.0.0.1", "0.0.0.0", "broadened", "pending"), // loopback to wildcard
+        ("127.0.0.1", "10.0.0.5", "broadened", "pending"), // loopback to LAN
+        ("127.0.0.1", "100.64.0.5", "broadened", "pending"), // loopback to overlay
+        ("::1", "fe80::1", "broadened", "pending"),       // loopback to link-local
+        ("10.0.0.5", "0.0.0.0", "broadened", "pending"),  // specific to wildcard
+        ("100.64.0.5", "::", "new", "pending"),           // IPv4 to IPv6: another family
+        ("10.0.0.5", "203.0.113.5", "broadened", "pending"), // LAN to public
+        ("100.64.0.5", "10.0.0.5", "new", "pending"),     // overlay to LAN: another network
+        ("203.0.113.5", "10.0.0.5", "new", "pending"),    // public to LAN: another network
+        ("10.0.0.5", "10.0.0.6", "rebound", "record"),    // equivalent: LAN to LAN
+        ("100.64.0.5", "100.64.0.9", "rebound", "record"), // equivalent: overlay to overlay
+        ("0.0.0.0", "10.0.0.5", "rebound", "record"),     // narrowing
+        ("0.0.0.0", "127.0.0.1", "rebound", "record"),    // narrowing to loopback
+    ];
+    for (from, to, kind, delivery) in cases {
+        let (v, _) = replaced("t", from, to, 8080, false);
+        let c = new_of(&v);
+        assert_eq!((c.kind.as_str(), decided(&c, &on).as_str()), (kind, delivery), "{from} -> {to}");
+        assert_eq!(c.before, [from], "{from} -> {to}");
+        assert!(v.iter().any(|g| g.kind == "gone" && g.addr == from), "{from} -> {to}: {v:?}");
+    }
+    // An expected destination stays quiet, as any expected endpoint does.
+    let mut st = NodeState::default();
+    apply(&mut st, obs("r1", 1, T0, "ok", vec![ep("t", "127.0.0.1", 9000), ep("t", "0.0.0.0", 9001)]), 1, T0);
+    st.baseline.insert("t|0.0.0.0|9000".into(), Expect::default());
+    let out = twice(&mut st, 2, T0 + 900, vec![ep("t", "0.0.0.0", 9000), ep("t", "0.0.0.0", 9001)]);
+    let b = out.changes.iter().find(|c| c.kind == "broadened").unwrap();
+    assert_eq!(decided(b, &on), "record");
+    // A required endpoint that goes in an equivalent replacement is still
+    // reported missing and notified by 必需端点消失, whatever the new one is.
+    let req = Config { enabled: true, required_gone: true, ..Config::default() };
+    let (v, st) = replaced("t", "10.0.0.5", "10.0.0.6", 22, true);
+    let gone = v.iter().find(|c| c.kind == "gone").unwrap();
+    assert!(gone.required);
+    assert_eq!(decided(gone, &req), "pending");
+    assert_eq!(decided(&new_of(&v), &req), "record", "the move itself stays recorded only");
+    assert_eq!(summary(&st)["missing_required"], 1);
+    assert_eq!(summary(&st)["unexpected"], 1, "the new address is still unexpected in the panel");
+}
+
 #[test]
 fn loopback_churn_is_recorded_only_and_never_hides_a_wider_binding() {
     let on = Config { enabled: true, gone: true, required_gone: true, ..Config::default() };
