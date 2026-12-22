@@ -410,6 +410,20 @@ settings.
 - **Rolling back from v1.6.1-custom.1 to v1.6.0-custom.13:** change the image
   in place. No data change is needed. A panel backup taken on v1.6.1-custom.1
   restores on custom.13 (voiding AI credentials, as every restore does).
+- `v1.6.1-custom.1` → `v1.6.1-custom.2` (exposure UX v2) is a drop-in image
+  change. Back up first (§1).
+  - Same upstream base, schema 15, no migration. The one new `setting` row is
+    `exposure_view` (display preferences). Notification settings
+    (`exposure_config`), baselines, notes, required flags and history are
+    kept as they are.
+  - Notices change for additional and cross-network bindings only
+    (`custom/EXPOSURE.md`, "Exposure UX v2"), under the existing switches.
+  - Same bundled and relayed agents; nothing to do on the nodes.
+- **Rolling back from v1.6.1-custom.2 to v1.6.1-custom.1:** change the image
+  in place. custom.1 reads everything custom.2 writes and ignores
+  `exposure_view`; display preferences return on re-upgrade. Tested both ways
+  in custom-build (`scripts/custom-release-upgrade-test.sh`) and with seeded
+  exposure data.
 
 ## Image visibility (first release only)
 

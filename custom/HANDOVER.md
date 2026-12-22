@@ -4,6 +4,9 @@ As of **2026-12-13** both forks are in **maintenance mode**:
 - no feature development is planned;
 - changes are upstream integrations, bug fixes and compatibility fixes.
 
+One feature was added since at the owner's request: Exposure UX v2 (hub custom-v1.6.1.2,
+2026-12-22), hub only.
+
 This page is the entry point. The procedures themselves stay in:
 - `MAINTENANCE.md` (branches, sync, conflicts, hub and agent together);
 - `QUICKSTART.md` (one page);
@@ -15,13 +18,14 @@ This page is the entry point. The procedures themselves stay in:
 
 | Component | Current release | Base |
 |---|---|---|
-| Hub | [`custom-v1.6.1.1`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.1), image `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1` | upstream hub v1.6.1 |
-| Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1), bundled in hub v1.6.1-custom.1 | upstream agent v1.3.1 |
-| Linux enhanced agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) (key `c826f2eb00a37af9`), pinned in hub v1.6.1-custom.1 | upstream agent v1.3.1 |
+| Hub | [`custom-v1.6.1.2`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.2), image `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.2` (index `sha256:4b395adf…65c5`) | upstream hub v1.6.1 |
+| Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1), bundled in hub v1.6.1-custom.1 and .2 | upstream agent v1.3.1 |
+| Linux enhanced agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) (key `c826f2eb00a37af9`), pinned in hub v1.6.1-custom.1 and .2 | upstream agent v1.3.1 |
 | Official Linux agent | upstream v1.3.1, unchanged, relayed by the hub | — |
 
-The previous set (hub `custom-v1.6.0.13`, agents `custom-v1.3.0.2` and `custom-linux-v1.3.0.2`, on
-upstream v1.6.0 / v1.3.0) stays published and is the rollback target. `main` in both forks mirrors the
+Hub `custom-v1.6.1.1` (index `sha256:3c018dd8…91b8`) stays published and is the rollback target
+for custom-v1.6.1.2: an in-place image change, same agents. The set before it (hub `custom-v1.6.0.13`,
+agents `custom-v1.3.0.2` and `custom-linux-v1.3.0.2`, on upstream v1.6.0 / v1.3.0) stays published too. `main` in both forks mirrors the
 upstream release tag (v1.6.1 / v1.3.1).
 
 ## 2. Completed phases and how they were verified
@@ -44,6 +48,7 @@ automated tests and in development only.
 | 12 | External access: REST, OpenAPI, MCP, credentials, scopes, access log | hub custom.12 | CI, plus Claude Code and the MCP Python SDK in development; production acceptance not recorded |
 | 12 (decoupling) | Network-neutral listener, static-token MCP, public-exposure review (gate G-P) | hub custom.13 | CI; Grok Bot verified in production with real traffic (owner-confirmed); the full Stage A/B checklists are not recorded; the xAI API is not tested |
 | Maintenance 1 | Upstream hub v1.6.1 and agent v1.3.1 (serde_json advisories fixed, rusqlite 0.44, Rust 1.100.1); installer status and sandbox rule; one-command docs | hub v1.6.1-custom.1, agents 1.3.1.1 | CI; see the release notes |
+| Exposure UX v2 | Action-first exposure overview, node tabs, IPv4/IPv6 grouping, port-based service suggestions, guarded batch baseline edits, folded history, phone layout; additional and cross-network bindings notified (`custom/EXPOSURE.md`). Hub only | hub v1.6.1-custom.2 | CI and seeded fixtures; production acceptance pending; not tested on a real phone or production nodes |
 
 Not repeated at closeout: benchmarks and security tests. Their results are in the release notes and
 in `AI.md`, "公网暴露评审".

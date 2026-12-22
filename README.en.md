@@ -37,7 +37,7 @@ issues here, not upstream.
 | Item | Version |
 |---|---|
 | Upstream baseline | [monitor-probe/monitor v1.6.1](https://github.com/monitor-probe/monitor/releases/tag/v1.6.1) (`0d55ea2`, recorded in [`custom/UPSTREAM`](custom/UPSTREAM)) |
-| Current enhanced release | [`custom-v1.6.1.1`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.1), image `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1` (amd64, arm64) |
+| Current enhanced release | [`custom-v1.6.1.2`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.2), image `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.2` (amd64, arm64) |
 | Bundled Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1) |
 | Relayed Linux enhanced agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) |
 
@@ -139,7 +139,7 @@ Compose (first sign-in, `--site`, reverse proxy), using the enhanced image:
 ```yaml
 services:
   monitor:
-    image: ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1
+    image: ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.2
     ports:
       - "28080:28080"
     volumes:

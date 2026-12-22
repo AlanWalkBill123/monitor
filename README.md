@@ -26,7 +26,7 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 | 项目 | 版本 |
 |---|---|
 | 上游基线 | [monitor-probe/monitor v1.6.1](https://github.com/monitor-probe/monitor/releases/tag/v1.6.1)（`0d55ea2`，记录在 [`custom/UPSTREAM`](custom/UPSTREAM)） |
-| 当前增强版 | [`custom-v1.6.1.1`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.1)，镜像 `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1`（amd64、arm64） |
+| 当前增强版 | [`custom-v1.6.1.2`](https://github.com/AlanWalkBill123/monitor/releases/tag/custom-v1.6.1.2)，镜像 `ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.2`（amd64、arm64） |
 | 内置 Windows agent | [`custom-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-v1.3.1.1) |
 | 中转的 Linux 增强版 agent | [`custom-linux-v1.3.1.1`](https://github.com/AlanWalkBill123/agent/releases/tag/custom-linux-v1.3.1.1) |
 
@@ -116,7 +116,7 @@ agent 支持，以及面向 AI 助手和脚本的只读外部接入。
 ```yaml
 services:
   monitor:
-    image: ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.1
+    image: ghcr.io/alanwalkbill123/monitor:v1.6.1-custom.2
     ports:
       - "28080:28080"
     volumes:
