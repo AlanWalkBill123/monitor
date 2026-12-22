@@ -5,7 +5,8 @@ As of **2026-12-13** both forks are in **maintenance mode**:
 - changes are upstream integrations, bug fixes and compatibility fixes.
 
 One feature was added since at the owner's request: Exposure UX v2 (hub custom-v1.6.1.2,
-2026-12-22), hub only.
+2026-12-22), hub only. It was accepted in production on 2026-12-22, and both forks are
+back on the routine upstream maintenance cycle.
 
 This page is the entry point. The procedures themselves stay in:
 - `MAINTENANCE.md` (branches, sync, conflicts, hub and agent together);
@@ -48,7 +49,7 @@ automated tests and in development only.
 | 12 | External access: REST, OpenAPI, MCP, credentials, scopes, access log | hub custom.12 | CI, plus Claude Code and the MCP Python SDK in development; production acceptance not recorded |
 | 12 (decoupling) | Network-neutral listener, static-token MCP, public-exposure review (gate G-P) | hub custom.13 | CI; Grok Bot verified in production with real traffic (owner-confirmed); the full Stage A/B checklists are not recorded; the xAI API is not tested |
 | Maintenance 1 | Upstream hub v1.6.1 and agent v1.3.1 (serde_json advisories fixed, rusqlite 0.44, Rust 1.100.1); installer status and sandbox rule; one-command docs | hub v1.6.1-custom.1, agents 1.3.1.1 | CI; see the release notes |
-| Exposure UX v2 | Action-first exposure overview, node tabs, IPv4/IPv6 grouping, port-based service suggestions, guarded batch baseline edits, folded history, phone layout; additional and cross-network bindings notified (`custom/EXPOSURE.md`). Hub only | hub v1.6.1-custom.2 | CI and seeded fixtures; production acceptance pending; not tested on a real phone or production nodes |
+| Exposure UX v2 | Action-first exposure overview, node tabs, IPv4/IPv6 grouping, port-based service suggestions, guarded batch baseline edits, folded history, phone layout; additional and cross-network bindings notified (`custom/EXPOSURE.md`). Hub only | hub v1.6.1-custom.2 | Production (owner-accepted 2026-12-22: live MCP validation and desktop UI inspection, see below); not tested on a real phone |
 
 Not repeated at closeout: benchmarks and security tests. Their results are in the release notes and
 in `AI.md`, "公网暴露评审".
@@ -67,6 +68,28 @@ in `AI.md`, "公网暴露评审".
 - **Installer status block and the one-command documentation**: fixed in Linux enhanced 1.3.1.1.
 - **The stale "Draft" line** on the `custom-linux-v1.3.0.2` release page: removed, assets untouched.
 - **Production acceptance**: recorded as the owner confirmed it (above).
+- **Exposure UX v2 production acceptance (2026-12-22, owner-reported).** The production hub was
+  upgraded to custom-v1.6.1.2 by the operator. Live MCP validation and desktop UI inspection found:
+  - all 19 nodes online; the 9 exposure-capable nodes collecting; the 10 unsupported nodes shown as
+    unsupported;
+  - 220 raw listener endpoints; the 3 existing unexpected endpoints unchanged, none added by the
+    upgrade; no required endpoint missing;
+  - baseline review states preserved (3 reviewed, 6 awaiting review);
+  - the existing agents working unmodified; MCP address redaction intact;
+  - the additive address-family and service-hint fields working on real nodes; 159 of 220 endpoints
+    with a service suggestion, shown apart from observed process identity;
+  - desktop: attention-first ordering, IPv4/IPv6 grouping, endpoint categories, folded loopback and
+    link-local sections, display and notification preferences kept separate; the notification
+    configuration as intended.
+
+  **Not performed in that session** (none of these is recorded as passed):
+  - independent inspection of the running container's digest and revision;
+  - a real mobile device (only emulated 390 px screenshots in CI review);
+  - batch baseline edits and history folding against production data;
+  - actual notification delivery and the notification transition scenarios in production;
+  - a new backup before the upgrade (skipped at the operator's discretion; rollback to
+    custom-v1.6.1.1 is an in-place image change, but data written since cannot be restored from a
+    pre-upgrade backup).
 
 ### P1: needs a decision soon
 
@@ -98,6 +121,10 @@ None open.
 - OAuth for ChatGPT-style connectors. Deferred until there is an actual requirement.
 - The service inventory and security-update assistant (`INVENTORY.md`, design only).
 - External reachability checks from selected probe nodes.
+- Exposure process identification, Linux and Windows (Linux needs privileges the owner ruled out;
+  Windows needs an agent release; `EXPOSURE.md`).
+- Exposure association with the service inventory.
+- Per-node exposure display preference overrides.
 - A Telegram or webhook notice from the sync's report job.
 - The reduced CI triggers proposed earlier (on hold).
 
